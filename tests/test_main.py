@@ -1,0 +1,165 @@
+"""CLI/configuration boundaries without market data or live LLM requests."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import config
+import main
+from config import Settings
+
+CONFIG_VARIABLES = (
+    "GOOGLE_API_KEY",
+    "GEMINI_MODEL",
+    "QUANT_RAG_SANDBOX_IMAGE",
+    "QUANT_RAG_MAX_ATTEMPTS",
+    "QUANT_RAG_TIMEOUT_SECONDS",
+    "LOG_LEVEL",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not read a developer's credentials or runtime choices during unit tests."""
+    for variable in CONFIG_VARIABLES:
+        # Record absent keys too: dotenv inserts directly into os.environ.
+        monkeypatch.setenv(variable, "")
+        monkeypatch.delenv(variable)
+
+
+def test_dotenv_loads_only_project_file_without_storing_secret(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret = "unit-test-sentinel-not-a-real-key"
+    (tmp_path / ".env").write_text(
+        f"GOOGLE_API_KEY={secret}\nGEMINI_MODEL=test-model\nQUANT_RAG_MAX_ATTEMPTS=4\n",
+        encoding="utf-8",
+    )
+    with caplog.at_level(logging.DEBUG):
+        settings = Settings.load(tmp_path)
+    assert os.environ["GOOGLE_API_KEY"] == secret
+    assert settings.data_dir == tmp_path / "data"
+    assert settings.index_dir == tmp_path / "vector_store"
+    assert settings.model == "test-model"
+    assert settings.max_attempts == 4
+    assert secret not in repr(settings)
+    assert secret not in caplog.text
+
+
+def test_exported_values_override_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".env").write_text(
+        "GOOGLE_API_KEY=file-sentinel\nGEMINI_MODEL=file-model\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("GOOGLE_API_KEY", "exported-sentinel")
+    monkeypatch.setenv("GEMINI_MODEL", "exported-model")
+    settings = Settings.load(tmp_path)
+    assert settings.model == "exported-model"
+    assert os.environ["GOOGLE_API_KEY"] == "exported-sentinel"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("QUANT_RAG_MAX_ATTEMPTS", "0"),
+        ("QUANT_RAG_MAX_ATTEMPTS", "11"),
+        ("QUANT_RAG_MAX_ATTEMPTS", "not-an-integer"),
+        ("QUANT_RAG_TIMEOUT_SECONDS", "0"),
+        ("QUANT_RAG_TIMEOUT_SECONDS", "301"),
+        ("LOG_LEVEL", "not-a-level"),
+    ],
+)
+def test_invalid_runtime_settings_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(ValueError):
+        Settings.load(tmp_path)
+
+
+@pytest.mark.parametrize("key", ["", "dummy", "your-key-here", "replace-me"])
+def test_missing_or_placeholder_key_never_constructs_gemini(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    settings = Settings.load(tmp_path)
+    monkeypatch.setenv("GOOGLE_API_KEY", key)
+
+    def forbidden_model(**kwargs: Any) -> None:
+        pytest.fail("Gemini must not be constructed without a real local key")
+
+    monkeypatch.setattr(config, "ChatGoogleGenerativeAI", forbidden_model)
+    with pytest.raises(ValueError, match="GOOGLE_API_KEY"):
+        config.create_llm(settings)
+
+
+def test_gemini_configuration_does_not_make_a_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = Settings.load(tmp_path)
+    sentinel = "unit-test-constructor-only-secret"
+    monkeypatch.setenv("GOOGLE_API_KEY", sentinel)
+    captured: dict[str, Any] = {}
+    model = object()
+
+    def fake_constructor(**kwargs: Any) -> object:
+        captured.update(kwargs)
+        return model
+
+    monkeypatch.setattr(config, "ChatGoogleGenerativeAI", fake_constructor)
+    assert config.create_llm(settings) is model
+    assert captured == {
+        "model": settings.model,
+        "api_key": sentinel,
+        "temperature": 0,
+        "timeout": 60,
+        "max_retries": 2,
+    }
+    assert sentinel not in caplog.text
+
+
+def test_cli_help_exits_successfully(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main.main(["--help"])
+    assert stopped.value.code == 0
+    assert "ingest" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["index", "demo"])
+def test_missing_data_has_nonzero_exit_and_no_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    settings = Settings.load(tmp_path)
+    monkeypatch.setattr(main.Settings, "load", lambda: settings)
+    assert main.main([command]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Command failed" in output.err
+    assert not settings.data_dir.exists()
+
+
+def test_cli_hides_provider_exception_details(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = Settings.load(tmp_path)
+    monkeypatch.setattr(main.Settings, "load", lambda: settings)
+    secret = "sensitive-provider-url-token"
+
+    def broken_constructor(settings: Settings) -> None:
+        raise RuntimeError(f"Provider URL contained {secret}")
+
+    monkeypatch.setattr(main, "create_llm", broken_constructor)
+    assert main.main(["ask", "What is AAPL's average?"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert secret not in output.err
+    assert secret not in caplog.text

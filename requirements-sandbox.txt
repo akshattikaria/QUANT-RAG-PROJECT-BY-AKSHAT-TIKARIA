@@ -1,0 +1,4 @@
+# Keep numerical versions identical to the host for reproducible calculations.
+langchain-experimental==0.4.2
+numpy==2.5.5
+pandas==2.3.3

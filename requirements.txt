@@ -1,0 +1,11 @@
+# Direct runtime dependencies tested on Python 3.12. Native ARM64 wheels required on macOS.
+yfinance==1.8.0
+pandas==2.3.3
+numpy==2.5.5
+langchain==1.5.2
+langchain-core==1.8.5
+langchain-community==0.4.2
+langchain-experimental==0.4.2
+langchain-google-genai==4.5.4
+faiss-cpu==1.15.1
+python-dotenv==1.2.4

@@ -1,0 +1,27 @@
+[project]
+name = "quant-rag"
+version = "0.1.0"
+description = "Schema retrieval and isolated quantitative analysis over real Yahoo Finance data"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+markers = [
+  "docker: requires a built sandbox image and running Docker daemon",
+  "live: requires live Yahoo Finance network access",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+disallow_untyped_defs = true

@@ -1,0 +1,63 @@
+"""Validated dotenv configuration; credentials never enter the execution sandbox."""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Non-secret runtime settings resolved relative to the project directory."""
+
+    data_dir: Path
+    index_dir: Path
+    model: str
+    sandbox_image: str
+    max_attempts: int
+    timeout_seconds: int
+
+    @classmethod
+    def load(cls, root: Path = PROJECT_ROOT) -> Settings:
+        """Load the project's .env without overriding exported variables."""
+        root = root.expanduser().resolve()
+        load_dotenv(root / ".env", override=False)
+        level = os.getenv("LOG_LEVEL", "INFO").upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("LOG_LEVEL must be a standard logging level")
+        logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        for logger in ("httpx", "httpcore", "google", "urllib3"):
+            logging.getLogger(logger).setLevel(logging.WARNING)
+        attempts = int(os.getenv("QUANT_RAG_MAX_ATTEMPTS", "3"))
+        timeout = int(os.getenv("QUANT_RAG_TIMEOUT_SECONDS", "30"))
+        if not 1 <= attempts <= 10 or not 1 <= timeout <= 300:
+            raise ValueError("Attempts must be 1..10; timeout must be 1..300 seconds")
+        return cls(
+            data_dir=root / "data",
+            index_dir=root / "vector_store",
+            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+            sandbox_image=os.getenv("QUANT_RAG_SANDBOX_IMAGE", "quant-rag-sandbox:local"),
+            max_attempts=attempts,
+            timeout_seconds=timeout,
+        )
+
+
+def create_llm(settings: Settings) -> ChatGoogleGenerativeAI:
+    """Construct Gemini only for live queries; never log the local API key."""
+    key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not key or key.lower() in {"dummy", "your-key-here", "replace-me"}:
+        raise ValueError("Set GOOGLE_API_KEY in local .env for ask; demo needs no key")
+    return ChatGoogleGenerativeAI(
+        model=settings.model,
+        api_key=key,
+        temperature=0,
+        timeout=60,
+        max_retries=2,
+    )
