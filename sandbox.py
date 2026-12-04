@@ -140,6 +140,7 @@ class _ExecutionBase:
         capture_lock = threading.Lock()
         overflow = threading.Event()
         process: subprocess.Popen[bytes] | None = None
+        process_group_cleaned = False
         reader_threads: list[threading.Thread] = []
         with tempfile.TemporaryFile() as input_stream:
             input_stream.write(payload)
@@ -194,6 +195,9 @@ class _ExecutionBase:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+                    # Re-signalling a group containing only killed descendants
+                    # can return EPERM on macOS before those zombies are reaped.
+                    process_group_cleaned = True
                 for reader in reader_threads:
                     reader.join(timeout=2)
                 if overflow.is_set() or any(reader.is_alive() for reader in reader_threads):
@@ -229,7 +233,7 @@ class _ExecutionBase:
                     )
             finally:
                 if process is not None:
-                    if manage_process_group and os.name == "posix":
+                    if manage_process_group and os.name == "posix" and not process_group_cleaned:
                         # Kill remaining descendants even if the worker exited first.
                         # This is cleanup, not protection from adversarial processes.
                         try:

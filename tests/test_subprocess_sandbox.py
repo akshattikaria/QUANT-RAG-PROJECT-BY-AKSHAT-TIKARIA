@@ -176,6 +176,27 @@ def test_timeout_removes_snapshot(source: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup")
+def test_completed_worker_group_is_not_signalled_twice(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A macOS zombie-only group can reject a second successful cleanup signal."""
+    original = os.killpg
+    signalled: list[int] = []
+
+    def kill_group(pid: int, sig: int) -> None:
+        if pid in signalled:
+            raise PermissionError("process group already terminated")
+        signalled.append(pid)
+        original(pid, sig)
+
+    monkeypatch.setattr(sandbox.os, "killpg", kill_group)
+    result = execute(source, "print('done')")
+    assert result.success, result.error
+    assert result.output.strip() == "done"
+    assert len(signalled) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup")
 def test_descendants_are_killed_after_worker_exit(source: Path) -> None:
     """A background child remaining in the worker group cannot outlive execution."""
     result = execute(

@@ -37,6 +37,14 @@ bundle mounted as a BuildKit secret for `uv sync`. TLS verification remained
 enabled; no certificate or environment-specific trust setting was committed.
 The suite reports an upstream `langchain-community` deprecation warning.
 
+The first GitHub Actions run passed Linux quality checks and Docker integration.
+Its macOS 15 ARM64 run exposed duplicate process-group signalling during local
+worker cleanup: a second signal can encounter a zombie-only group and return
+`PermissionError`. Cleanup now records its first successful signal, preserving
+timeout/error cleanup and genuine permission failures while avoiding a duplicate
+signal. A real-worker regression reproduces that second-signal failure; the
+existing descendant-liveness test remains enabled on macOS.
+
 ## Configurable execution backend
 
 `USE_DOCKER_SANDBOX` defaults to `True`. Setting it to `False` in `.env` selects
