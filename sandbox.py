@@ -1,8 +1,8 @@
-"""Execute generated Python in a disposable, restricted Docker container.
+"""Execute analysis in Docker or an explicitly selected local Python subprocess.
 
-The Docker container, not LangChain's REPL or Python syntax checks, is the
-security boundary. This runner never executes generated code in the host
-interpreter and fails closed if Docker or its prebuilt image is unavailable.
+Docker supplies the security boundary. The local subprocess backend is intended
+only for trusted local testing: it does not isolate the host filesystem, network,
+or memory. Docker failures never trigger an automatic local execution fallback.
 """
 
 from __future__ import annotations
@@ -13,15 +13,17 @@ import logging
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 from uuid import uuid4
 
 LOGGER = logging.getLogger(__name__)
@@ -51,27 +53,27 @@ class ExecutionResult:
     error: str | None = None
 
 
-class DockerSandbox:
-    """Run a fresh non-root container for each quantitative calculation.
+class ExecutionBackend(Protocol):
+    """Interchangeable execution contract consumed by the quantitative agent."""
 
-    Install Docker Engine (Linux) or Docker Desktop (macOS), then build the
-    provided Dockerfile.sandbox. Only explicitly allowed Parquet snapshots are
-    exposed to the container; the project directory and .env are never mounted.
-    """
-
-    def __init__(
+    def execute(
         self,
-        data_dir: Path,
-        image: str = "quant-rag-sandbox:local",
-        timeout_seconds: int = 30,
-    ) -> None:
-        """Configure a trusted local image and a wall-clock deadline."""
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*", image):
-            raise ValueError("Invalid Docker image reference")
-        if not 1 <= timeout_seconds <= 300:
+        code: str,
+        allowed_files: Sequence[str],
+        expected_sha256: Mapping[str, str] | None = None,
+    ) -> ExecutionResult:
+        """Execute one program against the explicitly supplied input snapshots."""
+        ...
+
+
+class _ExecutionBase:
+    """Share integrity-checked inputs and bounded process transport across backends."""
+
+    def __init__(self, data_dir: Path, timeout_seconds: int = 30) -> None:
+        """Resolve source data and validate the wall-clock limit."""
+        if isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 300:
             raise ValueError("Sandbox timeout must be between 1 and 300 seconds")
         self.data_dir = Path(data_dir).resolve()
-        self.image = image
         self.timeout_seconds = timeout_seconds
 
     def _snapshot_data(
@@ -122,6 +124,147 @@ class DockerSandbox:
             target = destination / relative
             target.write_bytes(content)
             target.chmod(0o444)
+
+    def _run_process(
+        self,
+        command: list[str],
+        payload: bytes,
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        manage_process_group: bool = False,
+    ) -> ExecutionResult:
+        """Capture bounded output and terminate this invocation after its deadline."""
+        collected = bytearray()
+        diagnostics = bytearray()
+        capture_lock = threading.Lock()
+        overflow = threading.Event()
+        process: subprocess.Popen[bytes] | None = None
+        reader_threads: list[threading.Thread] = []
+        with tempfile.TemporaryFile() as input_stream:
+            input_stream.write(payload)
+            input_stream.seek(0)
+            try:
+                process = subprocess.Popen(
+                    command,
+                    stdin=input_stream,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=manage_process_group and os.name == "posix",
+                )
+                assert process.stdout is not None and process.stderr is not None
+
+                def collect(stream: BinaryIO, destination: bytearray) -> None:
+                    """Drain both pipes without allowing unbounded host memory use."""
+                    while chunk := stream.read(4096):
+                        with capture_lock:
+                            remaining = MAX_OUTPUT_BYTES - len(collected) - len(diagnostics)
+                            destination.extend(chunk[: max(remaining, 0)])
+                            if len(chunk) > remaining:
+                                overflow.set()
+                                break
+
+                for stream, destination in (
+                    (process.stdout, collected),
+                    (process.stderr, diagnostics),
+                ):
+                    reader = threading.Thread(
+                        target=collect, args=(stream, destination), daemon=True
+                    )
+                    reader_threads.append(reader)
+                    reader.start()
+                deadline = time.monotonic() + self.timeout_seconds
+                while process.poll() is None:
+                    if overflow.is_set():
+                        return ExecutionResult(
+                            False,
+                            "",
+                            "OutputLimitError: sandbox output exceeded 128 KiB",
+                        )
+                    if time.monotonic() >= deadline:
+                        return ExecutionResult(
+                            False, "", "TimeoutError: sandbox wall-clock limit exceeded"
+                        )
+                    time.sleep(0.02)
+                if manage_process_group and os.name == "posix":
+                    # Close inherited pipes held by descendants after the worker exits.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                for reader in reader_threads:
+                    reader.join(timeout=2)
+                if overflow.is_set() or any(reader.is_alive() for reader in reader_threads):
+                    return ExecutionResult(
+                        False, "", "OutputLimitError: sandbox output exceeded its limit"
+                    )
+                output = collected.decode("utf-8", errors="replace")
+                if process.returncode != 0:
+                    detail = diagnostics.decode("utf-8", errors="replace")[-4000:].strip()
+                    detail = detail or output[-4000:].strip() or "worker exited without diagnostics"
+                    return ExecutionResult(
+                        False, "", f"SandboxError (exit {process.returncode}): {detail}"
+                    )
+                try:
+                    response = json.loads(output)
+                    if (
+                        not isinstance(response, dict)
+                        or not isinstance(response.get("success"), bool)
+                        or not isinstance(response.get("output"), str)
+                        or not (
+                            response.get("error") is None or isinstance(response.get("error"), str)
+                        )
+                    ):
+                        raise ValueError("unexpected worker response")
+                    return ExecutionResult(
+                        success=response["success"],
+                        output=response["output"],
+                        error=response.get("error"),
+                    )
+                except (ValueError, TypeError):
+                    return ExecutionResult(
+                        False, "", "SandboxProtocolError: invalid worker response"
+                    )
+            finally:
+                if process is not None:
+                    if manage_process_group and os.name == "posix":
+                        # Kill remaining descendants even if the worker exited first.
+                        # This is cleanup, not protection from adversarial processes.
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+                    for reader in reader_threads:
+                        reader.join(timeout=1)
+                    for pipe in (process.stdout, process.stderr):
+                        if pipe is not None:
+                            pipe.close()
+
+
+class DockerSandbox(_ExecutionBase):
+    """Run a fresh non-root container for each quantitative calculation.
+
+    Install Docker Engine (Linux) or Docker Desktop (macOS), then build the
+    provided Dockerfile.sandbox. Only explicitly allowed Parquet snapshots are
+    exposed to the container; the project directory and .env are never mounted.
+    """
+
+    def __init__(
+        self,
+        data_dir: Path,
+        image: str = "quant-rag-sandbox:local",
+        timeout_seconds: int = 30,
+    ) -> None:
+        """Configure a trusted local image and a wall-clock deadline."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*", image):
+            raise ValueError("Invalid Docker image reference")
+        super().__init__(data_dir, timeout_seconds)
+        self.image = image
 
     def _command(self, snapshot: Path, container_name: str) -> list[str]:
         """Build explicit isolation options, without a shell or inherited secrets."""
@@ -196,102 +339,8 @@ class DockerSandbox:
             LOGGER.error("Could not confirm removal of sandbox %s", container_name)
 
     def _run_container(self, command: list[str], payload: bytes) -> ExecutionResult:
-        """Capture bounded output while enforcing a wall-clock deadline."""
-        collected = bytearray()
-        diagnostics = bytearray()
-        capture_lock = threading.Lock()
-        overflow = threading.Event()
-        process: subprocess.Popen[bytes] | None = None
-        reader_threads: list[threading.Thread] = []
-        with tempfile.TemporaryFile() as input_stream:
-            input_stream.write(payload)
-            input_stream.seek(0)
-            try:
-                process = subprocess.Popen(
-                    command,
-                    stdin=input_stream,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                assert process.stdout is not None and process.stderr is not None
-
-                def collect(stream: BinaryIO, destination: bytearray) -> None:
-                    """Drain both pipes without allowing unbounded host memory use."""
-                    while chunk := stream.read(4096):
-                        with capture_lock:
-                            remaining = MAX_OUTPUT_BYTES - len(collected) - len(diagnostics)
-                            destination.extend(chunk[: max(remaining, 0)])
-                            if len(chunk) > remaining:
-                                overflow.set()
-                                break
-
-                for stream, destination in (
-                    (process.stdout, collected),
-                    (process.stderr, diagnostics),
-                ):
-                    reader = threading.Thread(
-                        target=collect, args=(stream, destination), daemon=True
-                    )
-                    reader_threads.append(reader)
-                    reader.start()
-                deadline = time.monotonic() + self.timeout_seconds
-                while process.poll() is None:
-                    if overflow.is_set():
-                        return ExecutionResult(
-                            False,
-                            "",
-                            "OutputLimitError: sandbox output exceeded 128 KiB",
-                        )
-                    if time.monotonic() >= deadline:
-                        return ExecutionResult(
-                            False, "", "TimeoutError: sandbox wall-clock limit exceeded"
-                        )
-                    time.sleep(0.02)
-                for reader in reader_threads:
-                    reader.join(timeout=2)
-                if overflow.is_set() or any(reader.is_alive() for reader in reader_threads):
-                    return ExecutionResult(
-                        False, "", "OutputLimitError: sandbox output exceeded its limit"
-                    )
-                output = collected.decode("utf-8", errors="replace")
-                if process.returncode != 0:
-                    detail = diagnostics.decode("utf-8", errors="replace")[-4000:].strip()
-                    detail = (
-                        detail or output[-4000:].strip() or "container exited without diagnostics"
-                    )
-                    return ExecutionResult(
-                        False, "", f"SandboxError (exit {process.returncode}): {detail}"
-                    )
-                try:
-                    response = json.loads(output)
-                    if (
-                        not isinstance(response, dict)
-                        or not isinstance(response.get("success"), bool)
-                        or not isinstance(response.get("output"), str)
-                        or not (
-                            response.get("error") is None or isinstance(response.get("error"), str)
-                        )
-                    ):
-                        raise ValueError("unexpected worker response")
-                    return ExecutionResult(
-                        success=response["success"],
-                        output=response["output"],
-                        error=response.get("error"),
-                    )
-                except (ValueError, TypeError):
-                    return ExecutionResult(
-                        False, "", "SandboxProtocolError: invalid worker response"
-                    )
-            finally:
-                if process is not None:
-                    if process.poll() is None:
-                        process.kill()
-                    process.wait(timeout=5)
-                    for reader in reader_threads:
-                        reader.join(timeout=1)
-                    for pipe in (process.stdout, process.stderr):
-                        if pipe is not None:
-                            pipe.close()
+        """Run the Docker CLI through the shared bounded process transport."""
+        return self._run_process(command, payload)
 
     def execute(
         self,
@@ -340,3 +389,75 @@ class DockerSandbox:
         finally:
             if started:
                 self._remove_container(container_name)
+
+
+class SubprocessSandbox(_ExecutionBase):
+    """A lightweight REPL worker for explicitly selected trusted local testing.
+
+    A fresh Python child receives only verified Parquet snapshots and a minimal
+    environment. Wall time, output, and native thread counts are bounded. This
+    is not a security sandbox: the child keeps the user's filesystem/network
+    permissions and has no Docker-style memory limit. No Docker calls are made.
+    """
+
+    @staticmethod
+    def _environment(workdir: Path) -> dict[str, str]:
+        """Keep required OS settings while omitting credentials and tracing state."""
+        inherited = ("SYSTEMROOT", "WINDIR", "LANG", "LC_ALL", "TZ")
+        environment = {name: os.environ[name] for name in inherited if name in os.environ}
+        environment.update(
+            {
+                "PATH": os.defpath,
+                "TMPDIR": str(workdir),
+                "TMP": str(workdir),
+                "TEMP": str(workdir),
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "NUMEXPR_NUM_THREADS": "1",
+                "VECLIB_MAXIMUM_THREADS": "1",
+                "ARROW_IO_THREADS": "1",
+            }
+        )
+        return environment
+
+    def execute(
+        self,
+        code: str,
+        allowed_files: Sequence[str],
+        expected_sha256: Mapping[str, str] | None = None,
+    ) -> ExecutionResult:
+        """Run one local Python REPL process; never inspect or invoke Docker."""
+        if not code.strip() or len(code.encode("utf-8")) > MAX_CODE_BYTES:
+            return ExecutionResult(
+                False, "", "InputError: code must contain 1 to 65536 UTF-8 bytes"
+            )
+        worker = Path(__file__).resolve().with_name("sandbox_worker.py")
+        try:
+            with tempfile.TemporaryDirectory(prefix="quant-rag-local-") as temporary:
+                workdir = Path(temporary)
+                snapshot = workdir / "data"
+                self._snapshot_data(snapshot, allowed_files, expected_sha256)
+                payload = json.dumps(
+                    {"code": code, "data_dir": str(snapshot)}, ensure_ascii=False
+                ).encode("utf-8")
+                LOGGER.info(
+                    "Starting local subprocess calculation with %d Parquet inputs; "
+                    "host filesystem and network remain accessible",
+                    len(allowed_files),
+                )
+                result = self._run_process(
+                    [sys.executable, "-I", "-B", str(worker)],
+                    payload,
+                    cwd=workdir,
+                    env=self._environment(workdir),
+                    manage_process_group=True,
+                )
+                if result.success:
+                    LOGGER.info("Local subprocess calculation completed")
+                else:
+                    LOGGER.error("Local subprocess calculation failed: %s", result.error)
+                return result
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            LOGGER.error("Local subprocess execution failed (%s)", type(error).__name__)
+            return ExecutionResult(False, "", f"SubprocessError: {type(error).__name__}: {error}")

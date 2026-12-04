@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 
 import config
@@ -15,6 +19,7 @@ from config import Settings
 
 CONFIG_VARIABLES = (
     "GOOGLE_API_KEY",
+    "USE_DOCKER_SANDBOX",
     "GEMINI_MODEL",
     "QUANT_RAG_SANDBOX_IMAGE",
     "QUANT_RAG_MAX_ATTEMPTS",
@@ -197,3 +202,142 @@ def test_cli_hides_provider_exception_details(
     assert output.out == ""
     assert secret not in output.err
     assert secret not in caplog.text
+
+
+def test_docker_is_enabled_by_default(tmp_path: Path) -> None:
+    """Local process execution requires an explicit configuration change."""
+    assert config.USE_DOCKER_SANDBOX is True
+    assert Settings.load(tmp_path).use_docker_sandbox is True
+
+
+@pytest.mark.parametrize("value", ["False", "false", "0", "no", "OFF", " false "])
+def test_dotenv_can_explicitly_select_subprocess(tmp_path: Path, value: str) -> None:
+    """Accepted false values select the lightweight backend rather than truthy text."""
+    (tmp_path / ".env").write_text(f'USE_DOCKER_SANDBOX="{value}"\n', encoding="utf-8")
+    assert Settings.load(tmp_path).use_docker_sandbox is False
+
+
+@pytest.mark.parametrize("value", ["True", "true", "1", "YES", "on"])
+def test_exported_docker_flag_overrides_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """An exported safe default takes precedence over a local false setting."""
+    (tmp_path / ".env").write_text("USE_DOCKER_SANDBOX=False\n", encoding="utf-8")
+    monkeypatch.setenv("USE_DOCKER_SANDBOX", value)
+    assert Settings.load(tmp_path).use_docker_sandbox is True
+
+
+@pytest.mark.parametrize("value", ["", "maybe", "2", "none"])
+def test_invalid_docker_flag_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Ambiguous configuration cannot silently disable isolation."""
+    monkeypatch.setenv("USE_DOCKER_SANDBOX", value)
+    with pytest.raises(ValueError, match="USE_DOCKER_SANDBOX"):
+        Settings.load(tmp_path)
+
+
+def test_module_flag_is_the_default_for_settings_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Editing the named config flag works without requiring an environment variable."""
+    monkeypatch.setattr(config, "USE_DOCKER_SANDBOX", False)
+    assert Settings.load(tmp_path).use_docker_sandbox is False
+
+
+@pytest.mark.parametrize("use_docker", [True, False])
+def test_backend_factory_uses_only_selected_constructor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_docker: bool
+) -> None:
+    """False bypasses Docker construction completely; true never falls back."""
+    settings = replace(Settings.load(tmp_path), use_docker_sandbox=use_docker)
+    backend = object()
+    calls: list[tuple[Path, int]] = []
+
+    def docker_constructor(data_dir: Path, image: str, timeout_seconds: int) -> object:
+        assert use_docker, "Subprocess mode must not touch the Docker backend"
+        assert image == settings.sandbox_image
+        calls.append((data_dir, timeout_seconds))
+        return backend
+
+    def subprocess_constructor(data_dir: Path, timeout_seconds: int) -> object:
+        assert not use_docker, "Docker mode must not instantiate a host execution backend"
+        calls.append((data_dir, timeout_seconds))
+        return backend
+
+    monkeypatch.setattr(main, "DockerSandbox", docker_constructor)
+    monkeypatch.setattr(main, "SubprocessSandbox", subprocess_constructor)
+    assert main.create_sandbox(settings) is backend
+    assert calls == [(settings.data_dir, settings.timeout_seconds)]
+
+
+@pytest.mark.parametrize("command", ["ask", "demo"])
+def test_cli_analysis_paths_use_selected_backend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """Both arbitrary questions and the scripted demo honor the false configuration."""
+    settings = replace(Settings.load(tmp_path), use_docker_sandbox=False)
+    backend, model, retriever = object(), object(), object()
+    selections: list[Settings] = []
+    expected = 15.5
+    if command == "demo":
+        # Synthetic typed data is only used to exercise CLI routing and its fixed reference check.
+        settings.data_dir.mkdir()
+        pd.DataFrame(
+            {"Date": pd.date_range("2000-01-01", periods=30), "Adj Close": range(1, 31)}
+        ).to_parquet(settings.data_dir / "AAPL_prices.parquet", index=False)
+
+    def select_backend(selected: Settings) -> object:
+        assert selected.use_docker_sandbox is False
+        selections.append(selected)
+        return backend
+
+    class RecordingAgent:
+        def __init__(
+            self,
+            selected_model: object,
+            selected_retriever: object,
+            selected_backend: object,
+            max_attempts: int,
+        ) -> None:
+            assert selected_retriever is retriever
+            assert selected_backend is backend
+            assert max_attempts == settings.max_attempts
+
+        def answer(self, query: str) -> SimpleNamespace:
+            return SimpleNamespace(value=expected, attempts=1, to_dict=lambda: {"value": expected})
+
+    def forbidden_docker(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("CLI must use the configured backend factory")
+
+    monkeypatch.setattr(main.Settings, "load", lambda: settings)
+    monkeypatch.setattr(main, "create_llm", lambda _: model)
+    monkeypatch.setattr(main.SchemaRetriever, "load", lambda *_: retriever)
+    monkeypatch.setattr(main, "create_sandbox", select_backend)
+    monkeypatch.setattr(main, "DockerSandbox", forbidden_docker)
+    monkeypatch.setattr(main, "QuantAgent", RecordingAgent)
+    arguments = ["ask", "What is AAPL's average?"] if command == "ask" else ["demo"]
+    assert main.main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["value"] == expected
+    assert selections == [settings]
+
+
+def test_docker_initialization_failure_does_not_fall_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docker failures cannot implicitly enable local code execution."""
+    settings = Settings.load(tmp_path)
+
+    def failing_docker(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("Docker initialization failed")
+
+    def forbidden_subprocess(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Local process execution requires explicit configuration")
+
+    monkeypatch.setattr(main, "DockerSandbox", failing_docker)
+    monkeypatch.setattr(main, "SubprocessSandbox", forbidden_subprocess)
+    with pytest.raises(RuntimeError, match="Docker initialization failed"):
+        main.create_sandbox(settings)

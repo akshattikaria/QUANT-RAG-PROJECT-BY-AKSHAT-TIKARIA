@@ -168,7 +168,8 @@ def test_real_repl_and_keyerror(parquet_directory: Path) -> None:
     """Real LangChain REPL calculations and errors survive the worker protocol."""
     runner = DockerSandbox(parquet_directory)
     success = runner.execute(
-        "df = pd.read_parquet(Path('/data/fixture_prices.parquet'))\n"
+        "assert DATA_DIR == Path('/data')\n"
+        "df = pd.read_parquet(DATA_DIR / 'fixture_prices.parquet')\n"
         "assert str(df['Date'].dtype) == 'datetime64[ns]'\n"
         "assert str(df['Close'].dtype) == 'float64'\n"
         "assert str(df['Volume'].dtype) == 'int64'\n"

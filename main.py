@@ -17,7 +17,7 @@ from agent import QuantAgent
 from config import Settings, create_llm
 from data_ingestion import DEFAULT_TICKERS, ingest_data
 from retriever import SchemaRetriever
-from sandbox import DockerSandbox
+from sandbox import DockerSandbox, ExecutionBackend, SubprocessSandbox
 
 LOGGER = logging.getLogger(__name__)
 DEMO_QUERY = "What is the 30-day moving average of AAPL?"
@@ -25,7 +25,7 @@ DEMO_CODE = """from pathlib import Path
 import json
 import pandas as pd
 
-frame = pd.read_parquet(Path("/data") / "AAPL_prices.parquet", engine="pyarrow")
+frame = pd.read_parquet(DATA_DIR / "AAPL_prices.parquet", engine="pyarrow")
 frame = frame.sort_values("Date")
 if len(frame) < 30 or frame["Adj Close"].tail(30).isna().any():
     raise ValueError("Need 30 valid trading observations")
@@ -38,20 +38,31 @@ print(json.dumps({
 """
 
 
+def create_sandbox(settings: Settings) -> ExecutionBackend:
+    """Select the explicitly configured backend without automatic fallback."""
+    if settings.use_docker_sandbox:
+        LOGGER.info("Using Docker execution")
+        return DockerSandbox(settings.data_dir, settings.sandbox_image, settings.timeout_seconds)
+    LOGGER.info(
+        "Using local subprocess execution for trusted code; filesystem and network are not isolated"
+    )
+    return SubprocessSandbox(settings.data_dir, timeout_seconds=settings.timeout_seconds)
+
+
 def run_demo(settings: Settings, *, repair: bool = False) -> dict[str, Any]:
-    """Use scripted LLM responses with real Parquet files and Docker execution; never fake data."""
+    """Use scripted LLM responses and real Parquet files with the configured backend."""
     responses = [DEMO_CODE]
     if repair:
         responses.insert(0, DEMO_CODE.replace('frame["Adj Close"]', 'frame["MissingPrice"]'))
     retriever = SchemaRetriever.load(settings.data_dir, settings.index_dir)
-    sandbox = DockerSandbox(settings.data_dir, settings.sandbox_image, settings.timeout_seconds)
+    sandbox = create_sandbox(settings)
     result = QuantAgent(
         FakeListChatModel(responses=responses),
         retriever,
         sandbox,
         max_attempts=max(settings.max_attempts, len(responses)),
     ).answer(DEMO_QUERY)
-    # This independent check is fixed trusted code; generated code runs only in Docker.
+    # This independent check is fixed trusted code, separate from the REPL worker.
     frame = pd.read_parquet(settings.data_dir / "AAPL_prices.parquet", engine="pyarrow")
     window = frame.sort_values("Date")["Adj Close"].tail(30)
     expected = math.fsum(float(value) for value in window) / 30
@@ -103,9 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             model = create_llm(settings)
             retriever = SchemaRetriever.load(settings.data_dir, settings.index_dir)
-            sandbox = DockerSandbox(
-                settings.data_dir, settings.sandbox_image, settings.timeout_seconds
-            )
+            sandbox = create_sandbox(settings)
             payload = (
                 QuantAgent(model, retriever, sandbox, settings.max_attempts)
                 .answer(arguments.query)
@@ -119,7 +128,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         # SDK exception strings may contain request details: keep this diagnostic typed.
         LOGGER.error("Command %s failed (%s)", arguments.command, type(exc).__name__)
         print(
-            "Command failed. Check logs, data/index freshness, Docker, network, and .env.",
+            "Command failed. Check logs, data/index freshness, "
+            "execution backend, network, and .env.",
             file=sys.stderr,
         )
         return 1

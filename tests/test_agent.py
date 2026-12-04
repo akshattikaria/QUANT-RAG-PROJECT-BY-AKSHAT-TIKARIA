@@ -1,14 +1,16 @@
 """Exercise orchestration with scripted model and sandbox responses.
 
-The numeric responses below are protocol test values, not market-data fixtures.
-Real market data and Docker execution are covered by the integration smoke test.
+Scripted responses are protocol test values. The local subprocess integration
+uses an explicitly synthetic Parquet fixture; it is not real market validation.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -118,6 +120,8 @@ def test_success_preserves_executed_value_without_final_llm_rewrite() -> None:
     assert "trading observations" in model.calls[0][0].content
     assert 'pandas.read_parquet(..., engine="pyarrow")' in model.calls[0][0].content
     assert "already a typed" in model.calls[0][0].content
+    assert "DATA_DIR" in model.calls[0][0].content
+    assert "/data" not in model.calls[0][0].content
 
 
 @pytest.mark.parametrize("error", ["SyntaxError: invalid syntax", "KeyError: 'close'"])
@@ -255,3 +259,62 @@ def test_fundamental_as_of_must_equal_snapshot_day() -> None:
     assert result.as_of == "2026-01-02"
     assert "date coverage" in model.calls[1][-1].content
     assert all(call[2] == {"AAPL_financials.parquet": "a" * 64} for call in sandbox.calls)
+
+
+def test_real_subprocess_backend_repairs_keyerror_without_docker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise actual REPL repair against a small, explicitly synthetic typed dataset."""
+    import pandas as pd
+
+    import sandbox as execution
+
+    def forbidden_docker(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Local subprocess analysis must not inspect or invoke Docker")
+
+    monkeypatch.setattr(execution.shutil, "which", forbidden_docker)
+    monkeypatch.setattr(execution.DockerSandbox, "_command", forbidden_docker)
+    monkeypatch.setattr(execution.DockerSandbox, "_remove_container", forbidden_docker)
+    source = tmp_path / "TEST_prices.parquet"
+    pd.DataFrame(
+        {
+            "Date": pd.date_range("2000-01-01", periods=3, freq="D"),
+            "Adj Close": [1.0, 3.0, 5.0],
+        }
+    ).to_parquet(source, engine="pyarrow", index=False)
+    checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+    retriever = StubRetriever(
+        [
+            Document(
+                page_content="Synthetic protocol fixture: Date timestamp, Adj Close double",
+                metadata={
+                    "file": source.name,
+                    "ticker": "TEST",
+                    "kind": "prices",
+                    "format": "parquet",
+                    "sha256": checksum,
+                    "date_start": "2000-01-01",
+                    "date_end": "2000-01-03",
+                    "currency": "USD",
+                },
+            )
+        ]
+    )
+    script = """import json
+import pandas as pd
+frame = pd.read_parquet(DATA_DIR / "TEST_prices.parquet", engine="pyarrow")
+value = float(frame["Adj Close"].mean())
+print(json.dumps({"answer": "Synthetic fixture mean", "value": value,
+                  "unit": "USD", "as_of": frame["Date"].max().strftime("%Y-%m-%d")},
+                 allow_nan=False))
+"""
+    model = ScriptedModel([script.replace('frame["Adj Close"]', 'frame["missing"]'), script])
+    backend = execution.SubprocessSandbox(tmp_path, timeout_seconds=20)
+    result = QuantAgent(model, retriever, backend).answer("Calculate TEST fixture mean")
+
+    assert result.value == pytest.approx(3.0)
+    assert result.attempts == 2
+    assert result.as_of == "2000-01-03"
+    assert result.sources[0]["sha256"] == checksum
+    assert "KeyError" in model.calls[1][-1].content
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == checksum

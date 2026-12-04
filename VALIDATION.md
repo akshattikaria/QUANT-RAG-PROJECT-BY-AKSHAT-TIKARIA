@@ -1,5 +1,22 @@
 # Validation record
 
+## Configurable execution backend
+
+`USE_DOCKER_SANDBOX` defaults to `True`. Setting it to `False` in `.env` selects
+`SubprocessSandbox` for both `ask` and `demo`, without checking, starting, or
+cleaning up Docker. Each attempt runs the shared LangChain REPL worker in a fresh
+`sys.executable -I -B` child. The agent's `DATA_DIR` interface and structured error
+repair work with both backends. Invalid flag values fail instead of silently
+selecting a less isolated mode; Docker errors never trigger automatic fallback.
+
+The subprocess tests execute actual Python workers against synthetic typed
+Parquet fixtures. They verify numerical output, SyntaxError/KeyError/SystemExit
+capture, fresh namespaces, environment filtering, source-hash checks, timeout,
+both worker and raw-output limits, invalid protocol detection, and POSIX child
+process cleanup. An agent integration test repairs a real KeyError while Docker
+helpers are forbidden. Local mode is for trusted testing and does not isolate
+host filesystem/network permissions or enforce Docker's memory quota.
+
 ## SQLite cache and Parquet migration
 
 The current implementation uses a shared curl-compatible yfinance session backed
@@ -11,8 +28,8 @@ Parquet throughout.
 
 Completed locally on Python 3.12.14 / Linux:
 
-- **165 unit tests passed**, with four Docker integration tests and one live test
-  excluded from that unit-only run. This includes **23 cache tests** using the
+- **201 non-Docker tests passed**, with four Docker integration tests and one live test
+  excluded from that run. This includes **23 cache tests** using the
   real curl transport and SQLite backend against a local HTTP server.
 - Ruff lint and formatting checks pass.
 - Mypy passes for all eight application modules.
@@ -42,7 +59,7 @@ run is claimed. Production `data/` contains acquisition instructions only. Cache
 fixtures never substitute for authentic financial data in production ingestion.
 
 On a machine with Yahoo access, install the updated requirements, rebuild the
-sandbox image, and run:
+sandbox image if using Docker, and run:
 
 ```sh
 python main.py ingest

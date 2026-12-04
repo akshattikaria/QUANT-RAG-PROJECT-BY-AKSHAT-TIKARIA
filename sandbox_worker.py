@@ -1,7 +1,7 @@
-"""Container-only worker wrapping LangChain's Python REPL with a JSON protocol.
+"""Python REPL worker for Docker and explicitly selected local subprocess mode.
 
-Never import this module as a host-side execution fallback. Generated Python is
-untrusted; Docker isolation and host-enforced resource limits are mandatory.
+The parent process selects the execution boundary and supplies the input folder.
+Local subprocess mode does not isolate filesystem or network permissions.
 """
 
 from __future__ import annotations
@@ -42,14 +42,14 @@ class LimitedTextBuffer(io.StringIO):
         return super().write(text)
 
 
-def execute_user_code(code: str) -> dict[str, Any]:
+def execute_user_code(code: str, data_dir: Path) -> dict[str, Any]:
     """Capture Python errors before PythonREPLTool turns them into text."""
     output = LimitedTextBuffer()
-    namespace = {"pd": pd, "np": np, "Path": Path, "json": json, "math": math}
+    namespace = {"pd": pd, "np": np, "Path": Path, "json": json, "math": math, "DATA_DIR": data_dir}
     try:
         with redirect_stdout(output), redirect_stderr(output):
             compiled = compile(code, "<quant-rag-generated>", "exec")
-            exec(compiled, namespace, namespace)  # noqa: S102 -- isolated container only
+            exec(compiled, namespace, namespace)  # noqa: S102 -- selected execution backend only
         return {"success": True, "output": output.getvalue(), "error": None}
     except BaseException as error:  # noqa: BLE001 -- isolate user SystemExit too
         # SystemExit must also become a failed attempt; fatal process termination
@@ -71,12 +71,19 @@ def main() -> int:
         code = request["code"]
         if not isinstance(code, str) or len(code.encode("utf-8")) > 65_536:
             raise ValueError("Worker code must be at most 65536 UTF-8 bytes")
+        directory = request.get("data_dir", "/data")
+        if not isinstance(directory, str) or not Path(directory).is_absolute():
+            raise ValueError("Worker data directory must be an absolute path")
         tool = PythonREPLTool()
-        repl_globals: dict[str, Any] = {"_quant_execute": execute_user_code, "_quant_code": code}
+        repl_globals: dict[str, Any] = {
+            "_quant_execute": execute_user_code,
+            "_quant_code": code,
+            "_quant_data_dir": Path(directory),
+        }
         repl_locals: dict[str, Any] = {}
         tool.python_repl.globals = repl_globals
         tool.python_repl.locals = repl_locals
-        tool.invoke("_quant_result = _quant_execute(_quant_code)")
+        tool.invoke("_quant_result = _quant_execute(_quant_code, _quant_data_dir)")
         # PythonREPL uses separate globals/locals; assignment lands in locals.
         result = repl_locals.get("_quant_result")
         if result is None:
