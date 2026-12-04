@@ -9,9 +9,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 import data_ingestion as ingestion
+
+ACQUIRED_AT = "2025-01-02T03:04:05+00:00"
 
 
 def validation_prices() -> pd.DataFrame:
@@ -31,7 +35,8 @@ def validation_prices() -> pd.DataFrame:
 
 def test_normalize_preserves_trading_dates_and_adjusted_prices() -> None:
     frame = ingestion._normalize_prices(validation_prices().iloc[::-1], "TEST")
-    assert frame["Date"].iloc[0] == "2025-01-02"
+    assert frame["Date"].iloc[0] == pd.Timestamp("2025-01-02")
+    assert str(frame["Date"].dtype) == "datetime64[ns]"
     assert frame["Close"].iloc[0] == 101.0
     assert frame["Adj Close"].iloc[0] == 100.5
     assert frame["Volume"].dtype == np.dtype("int64")
@@ -61,11 +66,36 @@ def test_reject_invalid_source_data(invalid: str) -> None:
 
 
 def test_missing_fundamentals_are_null_and_empty_response_fails() -> None:
-    frame = ingestion._normalize_financials({"symbol": "TEST", "marketCap": 123}, "TEST", "now")
+    frame = ingestion._normalize_financials(
+        {"symbol": "TEST", "marketCap": 123}, "TEST", ACQUIRED_AT
+    )
     assert frame["marketCap"].iloc[0] == 123
     assert pd.isna(frame["totalDebt"].iloc[0])
     with pytest.raises(ingestion.IngestionError):
-        ingestion._normalize_financials({}, "TEST", "now")
+        ingestion._normalize_financials({}, "TEST", ACQUIRED_AT)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("marketCap", "123"),
+        ("totalDebt", {"raw": 123}),
+        ("sharesOutstanding", [123]),
+        ("marketCap", True),
+        ("totalCash", 12.5),
+        ("totalDebt", 2**63),
+        ("trailingPE", "12.5"),
+        ("profitMargins", float("nan")),
+        ("beta", float("inf")),
+        ("beta", 10**1000),
+        ("currency", 123),
+        ("sector", False),
+    ],
+)
+def test_financial_values_cannot_change_column_types(field: str, value: object) -> None:
+    info = {"symbol": "TEST", "marketCap": 123, field: value}
+    with pytest.raises(ingestion.IngestionError):
+        ingestion._normalize_financials(info, "TEST", ACQUIRED_AT)
 
 
 def test_failed_refresh_does_not_replace_existing_data(
@@ -74,7 +104,7 @@ def test_failed_refresh_does_not_replace_existing_data(
     previous = tmp_path / "manifest.json"
     previous.write_text('{"previous": true}', encoding="utf-8")
 
-    def fail(*args: object) -> object:
+    def fail(*args: object, **kwargs: object) -> object:
         raise ingestion.IngestionError("provider unavailable")
 
     monkeypatch.setattr(ingestion, "_download", fail)
@@ -86,7 +116,7 @@ def test_failed_refresh_does_not_replace_existing_data(
 
 def test_publication_has_verified_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def download(
-        ticker: str, fetched_at: str
+        ticker: str, fetched_at: str, *, session: object
     ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, object]]:
         info = {"symbol": ticker, "marketCap": 123, "currency": "USD", "financialCurrency": "USD"}
         return (
@@ -97,14 +127,81 @@ def test_publication_has_verified_manifest(tmp_path: Path, monkeypatch: pytest.M
 
     monkeypatch.setattr(ingestion, "_download", download)
     manifest = ingestion.ingest_data(tmp_path, ("TEST",))
-    assert manifest["schema_version"] == 1
+    assert manifest["schema_version"] == 2
     assert manifest["auto_adjust"] is False
     assert len(manifest["datasets"]) == 2
     for dataset in manifest["datasets"]:
         path = tmp_path / dataset["file"]
         assert hashlib.sha256(path.read_bytes()).hexdigest() == dataset["sha256"]
-    assert (tmp_path / "TEST_prices.csv").exists()
-    assert (tmp_path / "TEST_financials.csv").exists()
+        assert dataset["format"] == "parquet"
+        assert dataset["columns"] == [
+            {"name": field.name, "dtype": str(field.type), "nullable": field.nullable}
+            for field in pq.read_schema(path)
+        ]
+    assert manifest["datasets"][0]["date_start"] == "2025-01-02"
+    assert manifest["http_cache"]["ttl_seconds"] == 3600
+    prices = pd.read_parquet(tmp_path / "TEST_prices.parquet")
+    pd.testing.assert_frame_equal(prices, ingestion._normalize_prices(validation_prices(), "TEST"))
+    assert str(prices["Date"].dtype) == "datetime64[ns]"
+    assert str(prices["Volume"].dtype) == "int64"
+    assert str(prices["Close"].dtype) == "float64"
+    financials_path = tmp_path / "TEST_financials.parquet"
+    financials = pd.read_parquet(financials_path)
+    assert str(financials["FetchedAt"].dtype) == "datetime64[ns, UTC]"
+    assert str(financials["marketCap"].dtype) == "Int64"
+    assert str(financials["totalDebt"].dtype) == "Int64"
+    assert str(financials["trailingPE"].dtype) == "Float64"
+    assert str(financials["sector"].dtype) == "string"
+    schema = pq.read_schema(financials_path)
+    assert schema.field("totalDebt").type == pa.int64()
+    assert schema.field("trailingPE").type == pa.float64()
+    assert schema.field("sector").type == pa.string()
+    assert schema.field("totalDebt").nullable
+    assert financials[["totalDebt", "trailingPE", "sector"]].isna().all().all()
+    assert not list(tmp_path.glob("*.csv"))
+
+
+def test_all_tickers_share_one_session_with_configured_persistent_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions: list[object] = []
+    factories: list[tuple[Path, int]] = []
+    original_factory = ingestion.create_cached_session
+
+    def factory(cache_path: Path, expire_after: int = 3600) -> ingestion.CachedYFinanceSession:
+        factories.append((cache_path, expire_after))
+        return original_factory(cache_path, expire_after=expire_after)
+
+    def download(
+        ticker: str, fetched_at: str, *, session: object
+    ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+        sessions.append(session)
+        info = {"symbol": ticker, "marketCap": 123, "currency": "USD"}
+        return (
+            ingestion._normalize_prices(validation_prices(), ticker),
+            ingestion._normalize_financials(info, ticker, fetched_at),
+            info,
+        )
+
+    monkeypatch.setattr(ingestion, "create_cached_session", factory)
+    monkeypatch.setattr(ingestion, "_download", download)
+    cache_path = tmp_path / "persistent" / "responses.sqlite"
+    manifest = ingestion.ingest_data(
+        tmp_path / "data", ("TEST", "OTHER"), cache_path=cache_path, cache_ttl_seconds=120
+    )
+    assert factories == [(cache_path.resolve(), 120)]
+    assert len(sessions) == 2
+    assert sessions[0] is sessions[1]
+    assert manifest["http_cache"]["ttl_seconds"] == 120
+    assert "do not assert source freshness" in manifest["http_cache"]["timestamp_semantics"]
+
+
+@pytest.mark.parametrize("ttl", [0, -1, True, 1.2, "3600"])
+def test_invalid_cache_ttl_fails_before_creating_data(tmp_path: Path, ttl: Any) -> None:
+    data_dir = tmp_path / "data"
+    with pytest.raises(ingestion.IngestionError, match="Cache TTL"):
+        ingestion.ingest_data(data_dir, cache_ttl_seconds=ttl)
+    assert not data_dir.exists()
 
 
 def test_writer_lock_prevents_concurrent_refresh(tmp_path: Path) -> None:
@@ -137,46 +234,57 @@ def test_retry_recovers_without_replacing_failure_with_data(
 
 
 def test_financial_retry_uses_fresh_ticker_after_cached_failure(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A yfinance ticker caches get_info failures, so retries must recreate it."""
     instances: list[object] = []
+    sessions: list[object] = []
 
     class ValidationTicker:
-        def __init__(self, symbol: str) -> None:
+        def __init__(self, symbol: str, *, session: object) -> None:
             self.symbol = symbol
             self.number = len(instances)
             instances.append(self)
+            sessions.append(session)
 
         def history(self, **kwargs: Any) -> pd.DataFrame:
+            if self.number == 0:
+                raise ConnectionError("transient history request failure")
             assert kwargs["period"] == "1y"
             assert kwargs["auto_adjust"] is False
             assert kwargs["timeout"] == 20
             return validation_prices()
 
         def get_info(self) -> dict[str, Any]:
-            if self.number == 1:
+            if self.number == 2:
                 return {}
             return {"symbol": self.symbol, "marketCap": 123, "currency": "USD"}
 
     monkeypatch.setattr(ingestion.yf, "Ticker", ValidationTicker)
     monkeypatch.setattr(ingestion.time, "sleep", lambda _: None)
-    prices, financials, _ = ingestion._download("TEST", "now")
+    with ingestion.create_cached_session(tmp_path / "cache.sqlite") as session:
+        prices, financials, _ = ingestion._download("TEST", ACQUIRED_AT, session=session)
+        assert all(actual is session for actual in sessions)
     assert len(prices) == 32
     assert financials["marketCap"].iloc[0] == 123
-    assert len(instances) == 3  # history, failed financial snapshot, recovered snapshot
+    assert len(instances) == 4  # failed+recovered history, failed+recovered financial snapshot
 
 
-def test_later_ticker_failure_keeps_previously_published_csv(
+def test_later_ticker_failure_keeps_previously_published_parquet(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = tmp_path / "TEST_prices.csv"
-    original.write_text("previous successful dataset\n", encoding="utf-8")
+    original = tmp_path / "TEST_prices.parquet"
+    previous = ingestion._normalize_prices(validation_prices(), "TEST")
+    previous.to_parquet(original)
+    original_bytes = original.read_bytes()
 
     def download(
         ticker: str,
         fetched_at: str,
+        *,
+        session: object,
     ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
         if ticker == "FAIL":
             raise ingestion.IngestionError("second ticker unavailable")
@@ -190,5 +298,5 @@ def test_later_ticker_failure_keeps_previously_published_csv(
     monkeypatch.setattr(ingestion, "_download", download)
     with pytest.raises(ingestion.IngestionError, match="second ticker unavailable"):
         ingestion.ingest_data(tmp_path, ("TEST", "FAIL"))
-    assert original.read_text(encoding="utf-8") == "previous successful dataset\n"
+    assert original.read_bytes() == original_bytes
     assert not (tmp_path / "manifest.json").exists()

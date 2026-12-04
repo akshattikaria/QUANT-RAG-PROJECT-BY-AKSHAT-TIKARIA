@@ -17,7 +17,7 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: ruff check .
       - run: ruff format --check .
-      - run: mypy agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py
+      - run: mypy agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py yfinance_cache.py
       - run: pytest -m 'not docker and not live'
   sandbox:
     runs-on: ubuntu-latest

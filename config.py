@@ -23,6 +23,8 @@ class Settings:
     sandbox_image: str
     max_attempts: int
     timeout_seconds: int
+    cache_path: Path | None = None
+    cache_ttl_seconds: int = 3600
 
     @classmethod
     def load(cls, root: Path = PROJECT_ROOT) -> Settings:
@@ -37,8 +39,14 @@ class Settings:
             logging.getLogger(logger).setLevel(logging.WARNING)
         attempts = int(os.getenv("QUANT_RAG_MAX_ATTEMPTS", "3"))
         timeout = int(os.getenv("QUANT_RAG_TIMEOUT_SECONDS", "30"))
+        cache_ttl = int(os.getenv("QUANT_RAG_CACHE_TTL_SECONDS", "3600"))
         if not 1 <= attempts <= 10 or not 1 <= timeout <= 300:
             raise ValueError("Attempts must be 1..10; timeout must be 1..300 seconds")
+        if not 1 <= cache_ttl <= 86400:
+            raise ValueError("QUANT_RAG_CACHE_TTL_SECONDS must be 1..86400 seconds")
+        cache_path = Path(os.getenv("QUANT_RAG_CACHE_PATH", ".cache/yfinance.sqlite")).expanduser()
+        if not cache_path.is_absolute():
+            cache_path = root / cache_path
         return cls(
             data_dir=root / "data",
             index_dir=root / "vector_store",
@@ -46,6 +54,8 @@ class Settings:
             sandbox_image=os.getenv("QUANT_RAG_SANDBOX_IMAGE", "quant-rag-sandbox:local"),
             max_attempts=attempts,
             timeout_seconds=timeout,
+            cache_path=cache_path.resolve(),
+            cache_ttl_seconds=cache_ttl,
         )
 
 

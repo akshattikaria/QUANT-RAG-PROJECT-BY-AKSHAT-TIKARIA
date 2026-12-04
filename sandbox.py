@@ -55,7 +55,7 @@ class DockerSandbox:
     """Run a fresh non-root container for each quantitative calculation.
 
     Install Docker Engine (Linux) or Docker Desktop (macOS), then build the
-    provided Dockerfile.sandbox. Only explicitly allowed CSV snapshots are
+    provided Dockerfile.sandbox. Only explicitly allowed Parquet snapshots are
     exposed to the container; the project directory and .env are never mounted.
     """
 
@@ -80,9 +80,9 @@ class DockerSandbox:
         allowed_files: Sequence[str],
         expected_sha256: Mapping[str, str] | None = None,
     ) -> None:
-        """Copy a small, explicit CSV allowlist into an isolated read-only mount."""
+        """Copy a small, explicit Parquet allowlist into an isolated read-only mount."""
         if not allowed_files or len(allowed_files) > 32:
-            raise ValueError("Sandbox requires between 1 and 32 CSV inputs")
+            raise ValueError("Sandbox requires between 1 and 32 Parquet inputs")
         destination.mkdir(mode=0o755)
         # A restrictive host umask must not hide this mount from container UID
         # 65532. Its temporary parent remains private (0700) on the host.
@@ -93,10 +93,10 @@ class DockerSandbox:
             if (
                 relative.name != filename
                 or "\\" in filename
-                or relative.suffix.lower() != ".csv"
+                or relative.suffix.lower() != ".parquet"
                 or filename.startswith(".")
             ):
-                raise ValueError("Sandbox input must be a plain CSV filename")
+                raise ValueError("Sandbox input must be a plain Parquet filename")
             source = self.data_dir / relative
             if source.is_symlink() or source.resolve().parent != self.data_dir:
                 raise ValueError("Sandbox refuses symlink or external input files")
@@ -107,7 +107,7 @@ class DockerSandbox:
                     raise ValueError("Sandbox inputs must be regular files")
                 total += info.st_size
                 if total > MAX_DATA_BYTES:
-                    raise ValueError("Sandbox CSV inputs exceed the 64 MiB limit")
+                    raise ValueError("Sandbox Parquet inputs exceed the 64 MiB limit")
                 # Read at most one byte beyond the advertised size: concurrent
                 # writes must not bypass the aggregate size limit.
                 content = reader.read(info.st_size + 1)
@@ -174,6 +174,8 @@ class DockerSandbox:
                 "OPENBLAS_NUM_THREADS=1",
                 "--env",
                 "OMP_NUM_THREADS=1",
+                "--env",
+                "ARROW_IO_THREADS=1",
                 self.image,
             ]
         )
@@ -297,7 +299,7 @@ class DockerSandbox:
         allowed_files: Sequence[str],
         expected_sha256: Mapping[str, str] | None = None,
     ) -> ExecutionResult:
-        """Execute code against CSV snapshots, returning failures for agent repair.
+        """Execute code against Parquet snapshots, returning failures for agent repair.
 
         Docker absence, invalid inputs, resource limits, and Python errors all
         return ``success=False``. No fallback to host execution is permitted.
@@ -323,7 +325,7 @@ class DockerSandbox:
                 payload = json.dumps({"code": code}, ensure_ascii=False).encode("utf-8")
                 started = True
                 LOGGER.info(
-                    "Starting isolated calculation with %d CSV inputs",
+                    "Starting isolated calculation with %d Parquet inputs",
                     len(allowed_files),
                 )
                 result = self._run_container(self._command(snapshot, container_name), payload)

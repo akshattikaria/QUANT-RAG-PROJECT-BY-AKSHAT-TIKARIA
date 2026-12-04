@@ -19,6 +19,8 @@ CONFIG_VARIABLES = (
     "QUANT_RAG_SANDBOX_IMAGE",
     "QUANT_RAG_MAX_ATTEMPTS",
     "QUANT_RAG_TIMEOUT_SECONDS",
+    "QUANT_RAG_CACHE_TTL_SECONDS",
+    "QUANT_RAG_CACHE_PATH",
     "LOG_LEVEL",
 )
 
@@ -47,6 +49,8 @@ def test_dotenv_loads_only_project_file_without_storing_secret(
     assert settings.index_dir == tmp_path / "vector_store"
     assert settings.model == "test-model"
     assert settings.max_attempts == 4
+    assert settings.cache_path == tmp_path / ".cache" / "yfinance.sqlite"
+    assert settings.cache_ttl_seconds == 3600
     assert secret not in repr(settings)
     assert secret not in caplog.text
 
@@ -62,6 +66,32 @@ def test_exported_values_override_dotenv(tmp_path: Path, monkeypatch: pytest.Mon
     assert os.environ["GOOGLE_API_KEY"] == "exported-sentinel"
 
 
+def test_exported_cache_ttl_overrides_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text("QUANT_RAG_CACHE_TTL_SECONDS=1800\n", encoding="utf-8")
+    monkeypatch.setenv("QUANT_RAG_CACHE_TTL_SECONDS", "600")
+    settings = Settings.load(tmp_path)
+    assert settings.cache_ttl_seconds == 600
+    assert settings.cache_path == tmp_path / ".cache" / "yfinance.sqlite"
+    assert not settings.cache_path.exists()
+
+
+def test_relative_cache_path_is_resolved_from_project_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUANT_RAG_CACHE_PATH", "custom-cache/market.sqlite")
+    settings = Settings.load(tmp_path)
+    assert settings.cache_path == tmp_path / "custom-cache" / "market.sqlite"
+
+
+def test_absolute_cache_path_is_preserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_path = tmp_path / "shared-cache" / "market.sqlite"
+    monkeypatch.setenv("QUANT_RAG_CACHE_PATH", str(cache_path))
+    settings = Settings.load(tmp_path / "project")
+    assert settings.cache_path == cache_path
+
+
 @pytest.mark.parametrize(
     ("variable", "value"),
     [
@@ -70,6 +100,10 @@ def test_exported_values_override_dotenv(tmp_path: Path, monkeypatch: pytest.Mon
         ("QUANT_RAG_MAX_ATTEMPTS", "not-an-integer"),
         ("QUANT_RAG_TIMEOUT_SECONDS", "0"),
         ("QUANT_RAG_TIMEOUT_SECONDS", "301"),
+        ("QUANT_RAG_CACHE_TTL_SECONDS", "0"),
+        ("QUANT_RAG_CACHE_TTL_SECONDS", "-1"),
+        ("QUANT_RAG_CACHE_TTL_SECONDS", "86401"),
+        ("QUANT_RAG_CACHE_TTL_SECONDS", "not-an-integer"),
         ("LOG_LEVEL", "not-a-level"),
     ],
 )

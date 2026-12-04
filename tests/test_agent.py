@@ -53,9 +53,10 @@ class StubRetriever:
                 Document(
                     page_content="AAPL prices schema: Date, Adj Close, Volume",
                     metadata={
-                        "file": "AAPL_prices.csv",
+                        "file": "AAPL_prices.parquet",
                         "ticker": "AAPL",
                         "kind": "prices",
+                        "format": "parquet",
                         "sha256": "a" * 64,
                         "date_start": "2025-01-03",
                         "date_end": "2026-01-02",
@@ -110,11 +111,13 @@ def test_success_preserves_executed_value_without_final_llm_rewrite() -> None:
     assert result.attempts == 1
     assert len(model.calls) == 1
     assert retriever.calls == ["AAPL moving average"]
-    assert sandbox.calls[0][1] == ["AAPL_prices.csv"]
-    assert sandbox.calls[0][2] == {"AAPL_prices.csv": "a" * 64}
+    assert sandbox.calls[0][1] == ["AAPL_prices.parquet"]
+    assert sandbox.calls[0][2] == {"AAPL_prices.parquet": "a" * 64}
     assert result.sources[0]["sha256"] == "a" * 64
     assert json.loads(json.dumps(result.to_dict()))["value"] == result.value
     assert "trading observations" in model.calls[0][0].content
+    assert 'pandas.read_parquet(..., engine="pyarrow")' in model.calls[0][0].content
+    assert "already a typed" in model.calls[0][0].content
 
 
 @pytest.mark.parametrize("error", ["SyntaxError: invalid syntax", "KeyError: 'close'"])
@@ -235,7 +238,7 @@ def test_fundamental_as_of_must_equal_snapshot_day() -> None:
     retriever = StubRetriever()
     retriever.documents[0].metadata.update(
         kind="financials",
-        file="AAPL_financials.csv",
+        file="AAPL_financials.parquet",
         fetched_at="2026-01-02T12:00:00+00:00",
         date_start=None,
         date_end=None,
@@ -251,4 +254,4 @@ def test_fundamental_as_of_must_equal_snapshot_day() -> None:
     assert result.attempts == 2
     assert result.as_of == "2026-01-02"
     assert "date coverage" in model.calls[1][-1].content
-    assert all(call[2] == {"AAPL_financials.csv": "a" * 64} for call in sandbox.calls)
+    assert all(call[2] == {"AAPL_financials.parquet": "a" * 64} for call in sandbox.calls)

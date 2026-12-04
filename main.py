@@ -25,7 +25,7 @@ DEMO_CODE = """from pathlib import Path
 import json
 import pandas as pd
 
-frame = pd.read_csv(Path("/data") / "AAPL_prices.csv", parse_dates=["Date"])
+frame = pd.read_parquet(Path("/data") / "AAPL_prices.parquet", engine="pyarrow")
 frame = frame.sort_values("Date")
 if len(frame) < 30 or frame["Adj Close"].tail(30).isna().any():
     raise ValueError("Need 30 valid trading observations")
@@ -39,7 +39,7 @@ print(json.dumps({
 
 
 def run_demo(settings: Settings, *, repair: bool = False) -> dict[str, Any]:
-    """Use scripted LLM responses with real CSVs and Docker execution; never fake data."""
+    """Use scripted LLM responses with real Parquet files and Docker execution; never fake data."""
     responses = [DEMO_CODE]
     if repair:
         responses.insert(0, DEMO_CODE.replace('frame["Adj Close"]', 'frame["MissingPrice"]'))
@@ -52,7 +52,7 @@ def run_demo(settings: Settings, *, repair: bool = False) -> dict[str, Any]:
         max_attempts=max(settings.max_attempts, len(responses)),
     ).answer(DEMO_QUERY)
     # This independent check is fixed trusted code; generated code runs only in Docker.
-    frame = pd.read_csv(settings.data_dir / "AAPL_prices.csv", parse_dates=["Date"])
+    frame = pd.read_parquet(settings.data_dir / "AAPL_prices.parquet", engine="pyarrow")
     window = frame.sort_values("Date")["Adj Close"].tail(30)
     expected = math.fsum(float(value) for value in window) / 30
     if not math.isclose(result.value, expected, rel_tol=1e-12, abs_tol=1e-10):
@@ -62,7 +62,7 @@ def run_demo(settings: Settings, *, repair: bool = False) -> dict[str, Any]:
     payload = result.to_dict()
     payload["validation"] = {
         "llm": "scripted responses; no Gemini API call",
-        "data": "local Yahoo Finance CSVs checked against ingestion manifest",
+        "data": "local Yahoo Finance Parquet files checked against ingestion manifest",
         "independent_value": expected,
         "matched": True,
     }
@@ -78,7 +78,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("index", help="Build the local FAISS schema index")
     ask = commands.add_parser("ask", help="Generate and execute analysis with Gemini")
     ask.add_argument("query")
-    demo = commands.add_parser("demo", help="Validate scripted LLM responses on real CSVs")
+    demo = commands.add_parser("demo", help="Validate scripted LLM responses on real Parquet files")
     demo.add_argument("--repair", action="store_true", help="Inject KeyError and verify recovery")
     return result
 
@@ -89,7 +89,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = Settings.load()
         if arguments.command == "ingest":
-            payload = ingest_data(settings.data_dir, tickers=arguments.tickers)
+            payload = ingest_data(
+                settings.data_dir,
+                tickers=arguments.tickers,
+                cache_path=settings.cache_path,
+                cache_ttl_seconds=settings.cache_ttl_seconds,
+            )
         elif arguments.command == "index":
             SchemaRetriever.build(settings.data_dir, settings.index_dir)
             payload = {"status": "indexed", "index_dir": str(settings.index_dir)}

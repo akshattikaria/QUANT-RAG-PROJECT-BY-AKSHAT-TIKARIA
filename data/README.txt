@@ -1,4 +1,6 @@
 Run `python main.py ingest` to fetch authentic one-year Yahoo Finance prices and
 current basic financial snapshots for AAPL, MSFT, and TSLA. Ingestion writes six
-CSVs plus manifest.json with schemas, timestamps, and SHA-256 provenance.
-No sample or fabricated market prices are provided. The CLI stops on provider errors.
+typed .parquet files plus a version-2 manifest.json containing Arrow schemas,
+nullability, acquisition timestamps, and SHA-256 provenance. HTTP responses are
+cached in ../.cache/yfinance.sqlite (one-hour TTL by default). No sample or
+fabricated market data is supplied. Rebuild the index after ingestion.

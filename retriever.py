@@ -13,7 +13,9 @@ import hashlib
 import itertools
 import json
 import logging
+import os
 import re
+import stat
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +23,8 @@ from typing import Any
 
 import faiss
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 from langchain_community.docstore.in_memory import InMemoryDocstore
 from langchain_community.vectorstores import FAISS
 from langchain_community.vectorstores.utils import DistanceStrategy
@@ -28,7 +32,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
 LOGGER = logging.getLogger(__name__)
-_INDEX_VERSION = 1
+_INDEX_VERSION = 2
 _DIMENSIONS = 1024
 _MAX_MANIFEST_BYTES = 2_000_000
 _MAX_INDEX_BYTES = 16_000_000
@@ -92,6 +96,7 @@ _NON_TICKER_WORDS = _STOP_WORDS | frozenset(
         "compare",
         "correlation",
         "csv",
+        "parquet",
         "daily",
         "data",
         "date",
@@ -221,12 +226,53 @@ class SchemaEmbeddings(Embeddings):
 
 
 def _read_file(path: Path, limit: int) -> bytes:
-    """Read bounded regular files, refusing symlinks and missing artifacts."""
+    """Read bounded regular files, refusing symlinks and changing oversized artifacts."""
     if path.is_symlink() or not path.is_file():
         raise RetrievalError(f"Expected a regular, non-symlink file: {path.name}")
-    if path.stat().st_size > limit:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise RetrievalError(f"Expected a regular, non-symlink file: {path.name}")
+            if info.st_size > limit:
+                raise RetrievalError(f"File exceeds the supported size: {path.name}")
+            content = handle.read(limit + 1)
+    except OSError as exc:
+        raise RetrievalError(f"Cannot read source artifact: {path.name}") from exc
+    if len(content) > limit:
         raise RetrievalError(f"File exceeds the supported size: {path.name}")
-    return path.read_bytes()
+    return content
+
+
+def _validate_parquet_metadata(data: bytes, entry: dict[str, Any]) -> None:
+    """Compare the bounded, checksum-verified Parquet footer with its declared schema.
+
+    No row values are read or embedded. A BufferReader pins parsing to the same
+    exact bytes whose SHA-256 was checked, independent of concurrent file writes.
+    """
+    try:
+        with pq.ParquetFile(
+            pa.BufferReader(data),
+            thrift_string_size_limit=1_000_000,
+            thrift_container_size_limit=100_000,
+        ) as parquet:
+            columns = [
+                {"name": field.name, "dtype": str(field.type), "nullable": field.nullable}
+                for field in parquet.schema_arrow
+            ]
+            if columns != entry["columns"]:
+                raise RetrievalError(
+                    f"Parquet schema mismatch for {entry['file']}; ingest and rebuild the index"
+                )
+            if parquet.metadata.num_rows != entry["rows"]:
+                raise RetrievalError(
+                    f"Parquet row count mismatch for {entry['file']}; ingest and rebuild the index"
+                )
+    except (pa.ArrowException, OSError, ValueError) as exc:
+        if isinstance(exc, RetrievalError):
+            raise
+        raise RetrievalError(f"Invalid Parquet metadata for {entry['file']}") from exc
 
 
 def _json_object(raw: bytes, label: str) -> dict[str, Any]:
@@ -242,12 +288,16 @@ def _json_object(raw: bytes, label: str) -> dict[str, Any]:
 
 def _dataset_document(entry: dict[str, Any]) -> Document:
     """Describe column types, units, temporal coverage and provenance."""
-    columns = ", ".join(f"{column['name']} ({column['dtype']})" for column in entry["columns"])
+    columns = ", ".join(
+        f"{column['name']} ({column['dtype']}, nullable={column['nullable']})"
+        for column in entry["columns"]
+    )
     currency = entry.get("currency") or "not supplied by source"
     description = entry.get("description") or "Source financial dataset"
     text = (
         f"Ticker: {entry['ticker']}. Dataset: {entry['kind']}. "
-        f"File: {entry['file']}. Rows: {entry['rows']}. Columns: {columns}. "
+        f"File: {entry['file']}. Format: Parquet (PyArrow). "
+        f"Rows: {entry['rows']}. Columns: {columns}. "
         f"Date coverage: {entry.get('date_start')} through {entry.get('date_end')}. "
         f"Currency: {currency}. Fetched at: {entry.get('fetched_at')}. "
         f"Description: {description}. "
@@ -269,12 +319,17 @@ def _dataset_document(entry: dict[str, Any]) -> Document:
 
 
 def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
-    """Validate the manifest and every CSV before creating retrieval context."""
+    """Validate the manifest and every typed Parquet schema before retrieval."""
     manifest_bytes = _read_file(data_dir / "manifest.json", _MAX_MANIFEST_BYTES)
     manifest = _json_object(manifest_bytes, "manifest.json")
     entries = manifest.get("datasets")
-    if manifest.get("schema_version") != 1 or not isinstance(entries, list):
-        raise RetrievalError("Unsupported or malformed data manifest")
+    if manifest.get("schema_version") == 1:
+        raise RetrievalError(
+            "Legacy CSV manifest is unsupported; rerun `python main.py ingest` "
+            "and `python main.py index` to migrate to typed Parquet"
+        )
+    if manifest.get("schema_version") != 2 or not isinstance(entries, list):
+        raise RetrievalError("Unsupported or malformed Parquet data manifest")
     if not entries or len(entries) > _MAX_DATASETS:
         raise RetrievalError("Manifest must contain between 1 and 128 datasets")
     fetched_at = manifest.get("fetched_at")
@@ -295,15 +350,17 @@ def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
         filename, ticker, kind = (entry.get(key) for key in ("file", "ticker", "kind"))
         if (
             not isinstance(filename, str)
-            or not re.fullmatch(r"[A-Za-z0-9_.^-]+\.csv", filename)
+            or not re.fullmatch(r"[A-Za-z0-9_.^-]+\.parquet", filename)
             or Path(filename).name != filename
             or filename in filenames
         ):
-            raise RetrievalError("Manifest contains an unsafe or duplicate CSV filename")
+            raise RetrievalError("Manifest contains an unsafe or duplicate Parquet filename")
         if not isinstance(ticker, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9.^-]{0,14}", ticker):
             raise RetrievalError("Manifest contains an invalid ticker")
         if kind not in {"prices", "financials"} or (ticker, kind) in identities:
             raise RetrievalError("Manifest contains an invalid or duplicate dataset kind")
+        if entry.get("format") != "parquet":
+            raise RetrievalError("Manifest dataset format must be parquet; rerun ingest and index")
         rows = entry.get("rows")
         if isinstance(rows, bool) or not isinstance(rows, int) or rows < 1:
             raise RetrievalError("Manifest dataset row count must be positive")
@@ -317,6 +374,8 @@ def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
                 for key in ("name", "dtype")
             ):
                 raise RetrievalError("Manifest dataset has malformed column metadata")
+            if not isinstance(column.get("nullable"), bool):
+                raise RetrievalError("Manifest column nullable must be a boolean")
             if column["name"] in names:
                 raise RetrievalError("Manifest dataset has duplicate columns")
             names.add(column["name"])
@@ -328,6 +387,7 @@ def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
             raise RetrievalError(
                 f"Source checksum mismatch for {filename}; ingest and rebuild the index"
             )
+        _validate_parquet_metadata(data, entry)
         filenames.add(filename)
         identities.add((ticker, kind))
         documents.append(_dataset_document({**entry, "fetched_at": fetched_at}))

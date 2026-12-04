@@ -22,30 +22,52 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import yfinance as yf  # type: ignore[import-untyped]
+
+from yfinance_cache import CachedYFinanceSession, create_cached_session
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_TICKERS = ("AAPL", "MSFT", "TSLA")
 PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Adj Close", "Volume")
-FUNDAMENTAL_FIELDS = (
+FINANCIAL_TEXT_FIELDS = (
     "shortName",
     "currency",
     "financialCurrency",
     "exchange",
     "sector",
     "industry",
+)
+FINANCIAL_INTEGER_FIELDS = (
     "marketCap",
     "sharesOutstanding",
+    "totalRevenue",
+    "netIncomeToCommon",
+    "totalCash",
+    "totalDebt",
+)
+FINANCIAL_FLOAT_FIELDS = (
     "trailingPE",
     "forwardPE",
     "priceToBook",
-    "totalRevenue",
-    "netIncomeToCommon",
     "profitMargins",
-    "totalCash",
-    "totalDebt",
     "beta",
     "dividendYield",
+)
+PRICE_SCHEMA = pa.schema(
+    [pa.field("Date", pa.timestamp("ns"), nullable=False)]
+    + [pa.field(name, pa.float64(), nullable=False) for name in PRICE_COLUMNS[:-1]]
+    + [pa.field("Volume", pa.int64(), nullable=False)]
+)
+FINANCIAL_SCHEMA = pa.schema(
+    [
+        pa.field("Ticker", pa.string(), nullable=False),
+        pa.field("FetchedAt", pa.timestamp("ns", tz="UTC"), nullable=False),
+    ]
+    + [pa.field(name, pa.string()) for name in FINANCIAL_TEXT_FIELDS]
+    + [pa.field(name, pa.int64()) for name in FINANCIAL_INTEGER_FIELDS]
+    + [pa.field(name, pa.float64()) for name in FINANCIAL_FLOAT_FIELDS]
 )
 
 
@@ -87,13 +109,18 @@ def _normalize_prices(frame: pd.DataFrame, ticker: str) -> pd.DataFrame:
         raise IngestionError(f"{ticker} history contains non-positive stock prices")
     if (result["Volume"] < 0).any() or (result["Volume"] % 1 != 0).any():
         raise IngestionError(f"{ticker} history contains invalid volume")
+    if any(int(value) > np.iinfo(np.int64).max for value in result["Volume"]):
+        raise IngestionError(f"{ticker} history contains volume outside the int64 range")
     if (result["High"] < result[["Open", "Low", "Close"]].max(axis=1)).any():
         raise IngestionError(f"{ticker} history contains inconsistent daily highs")
     if (result["Low"] > result[["Open", "High", "Close"]].min(axis=1)).any():
         raise IngestionError(f"{ticker} history contains inconsistent daily lows")
     result["Volume"] = result["Volume"].astype("int64")
+    for column in PRICE_COLUMNS[:-1]:
+        result[column] = result[column].astype("float64")
     # Preserve the exchange's local trading date; UTC conversion can change it.
-    result.insert(0, "Date", frame.index.strftime("%Y-%m-%d"))
+    dates = frame.index.tz_localize(None).normalize().astype("datetime64[ns]")
+    result.insert(0, "Date", dates)
     result = result.sort_values("Date").reset_index(drop=True)
     if result["Date"].duplicated().any():
         raise IngestionError(f"{ticker} history contains duplicate trading dates")
@@ -103,23 +130,63 @@ def _normalize_prices(frame: pd.DataFrame, ticker: str) -> pd.DataFrame:
 
 
 def _normalize_financials(info: Mapping[str, Any], ticker: str, fetched_at: str) -> pd.DataFrame:
-    """Keep a scalar snapshot and retain unavailable fundamentals as nulls."""
-    if not info or not any(info.get(key) is not None for key in ("marketCap", "totalRevenue")):
+    """Validate scalar financial values and preserve nullable, explicit types.
+
+    Acquisition time can represent retrieval from the HTTP cache and does not
+    indicate that Yahoo refreshed the underlying market or reporting data.
+    Numeric strings and mixed-type values are rejected instead of silently
+    changing a numeric Parquet field to text or discarding genuine errors.
+    """
+    if not info:
         raise IngestionError(f"Yahoo Finance returned no usable basic financials for {ticker}")
-    if info.get("symbol", ticker).upper() != ticker:
+    symbol = info.get("symbol", ticker)
+    if not isinstance(symbol, str) or symbol.upper() != ticker:
         raise IngestionError(f"Yahoo Finance returned financials for a symbol other than {ticker}")
-    row: dict[str, Any] = {"Ticker": ticker, "FetchedAt": fetched_at}
-    for key in FUNDAMENTAL_FIELDS:
+    try:
+        acquired_at = pd.to_datetime(fetched_at, utc=True)
+    except (ValueError, TypeError) as exc:
+        raise IngestionError("Financial acquisition time must be an ISO timestamp") from exc
+    if pd.isna(acquired_at):
+        raise IngestionError("Financial acquisition time must not be missing")
+    columns: dict[str, pd.Series[Any]] = {
+        "Ticker": pd.Series([ticker], dtype="string"),
+        "FetchedAt": pd.Series([acquired_at], dtype="datetime64[ns, UTC]"),
+    }
+    for key in FINANCIAL_TEXT_FIELDS:
         value = info.get(key)
-        if isinstance(value, float) and not math.isfinite(value):
-            value = None
-        if not isinstance(value, (str, int, float, bool, type(None))):
-            value = None
-        row[key] = value
-    return pd.DataFrame([row])
+        if value is not None and not isinstance(value, str):
+            raise IngestionError(f"{ticker} financial field {key} must be text or null")
+        columns[key] = pd.Series([value], dtype="string")
+    for key in (*FINANCIAL_INTEGER_FIELDS, *FINANCIAL_FLOAT_FIELDS):
+        value = info.get(key)
+        if value is not None:
+            if isinstance(value, (bool, np.bool_)) or not isinstance(
+                value, (int, float, np.integer, np.floating)
+            ):
+                raise IngestionError(f"{ticker} financial field {key} must be numeric or null")
+            if isinstance(value, (float, np.floating)) and not math.isfinite(value):
+                raise IngestionError(f"{ticker} financial field {key} must be finite")
+            if key in FINANCIAL_INTEGER_FIELDS:
+                if int(value) != value or not -(2**63) <= int(value) < 2**63:
+                    raise IngestionError(f"{ticker} financial field {key} must fit int64 exactly")
+                value = int(value)
+            else:
+                try:
+                    value = float(value)
+                except OverflowError as exc:
+                    raise IngestionError(f"{ticker} financial field {key} exceeds float64") from exc
+                if not math.isfinite(value):
+                    raise IngestionError(f"{ticker} financial field {key} must be finite")
+        dtype = "Int64" if key in FINANCIAL_INTEGER_FIELDS else "Float64"
+        columns[key] = pd.Series([value], dtype=dtype)
+    if all(pd.isna(columns[key].iloc[0]) for key in ("marketCap", "totalRevenue")):
+        raise IngestionError(f"Yahoo Finance returned no usable basic financials for {ticker}")
+    return pd.DataFrame(columns)
 
 
-def _download(ticker: str, fetched_at: str) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+def _download(
+    ticker: str, fetched_at: str, *, session: CachedYFinanceSession
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
     """Acquire a rolling year of observations and the latest financial snapshot.
 
     History requests use a 20-second HTTP timeout. ``get_info`` exposes no
@@ -130,7 +197,7 @@ def _download(ticker: str, fetched_at: str) -> tuple[pd.DataFrame, pd.DataFrame,
 
     def history() -> pd.DataFrame:
         return _normalize_prices(
-            yf.Ticker(ticker).history(
+            yf.Ticker(ticker, session=session).history(
                 period="1y",
                 interval="1d",
                 auto_adjust=False,
@@ -142,7 +209,7 @@ def _download(ticker: str, fetched_at: str) -> tuple[pd.DataFrame, pd.DataFrame,
         )
 
     def financials() -> tuple[pd.DataFrame, dict[str, Any]]:
-        info = yf.Ticker(ticker).get_info()
+        info = yf.Ticker(ticker, session=session).get_info()
         if not isinstance(info, dict):
             raise IngestionError(f"{ticker} financials response is not an object")
         return _normalize_financials(info, ticker, fetched_at), info
@@ -160,19 +227,26 @@ def _describe_dataset(
     kind: str,
     currency: str | None,
 ) -> dict[str, Any]:
-    """Build JSON-safe schema and provenance metadata for a published CSV."""
+    """Build JSON-safe schema and provenance from the serialized Parquet schema."""
     dates = frame["Date"] if kind == "prices" else None
+    schema = pq.read_schema(path)
     return {
         "ticker": ticker,
         "kind": kind,
         "file": path.name,
+        "format": "parquet",
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "rows": len(frame),
         "columns": [
-            {"name": str(name), "dtype": str(dtype)} for name, dtype in frame.dtypes.items()
+            {
+                "name": field.name,
+                "dtype": str(field.type),
+                "nullable": field.nullable,
+            }
+            for field in schema
         ],
-        "date_start": str(dates.iloc[0]) if dates is not None else None,
-        "date_end": str(dates.iloc[-1]) if dates is not None else None,
+        "date_start": dates.iloc[0].date().isoformat() if dates is not None else None,
+        "date_end": dates.iloc[-1].date().isoformat() if dates is not None else None,
         "currency": currency,
         "description": (
             f"{ticker} daily OHLCV prices for the last year, in {currency or 'provider currency'}. "
@@ -181,8 +255,9 @@ def _describe_dataset(
             "No missing sessions are filled."
             if kind == "prices"
             else f"{ticker} current basic financials from Yahoo Finance. "
-            "Snapshot values are not historical observations. Missing values are empty CSV cells. "
-            "FetchedAt records acquisition time, not the financial reporting period. "
+            "Snapshot values are not historical observations. Missing values are typed nulls. "
+            "FetchedAt records acquisition time, possibly from the HTTP cache; it is neither "
+            "the source update time nor the financial reporting period. "
             "Monetary fundamentals use the provider's financialCurrency where available; "
             "marketCap uses the quoted currency. Ratios and margins are unitless."
         ),
@@ -190,11 +265,17 @@ def _describe_dataset(
     }
 
 
-def ingest_data(data_dir: Path, tickers: Sequence[str] = DEFAULT_TICKERS) -> dict[str, Any]:
-    """Download genuine financial CSVs and publish their checked manifest.
+def ingest_data(
+    data_dir: Path,
+    tickers: Sequence[str] = DEFAULT_TICKERS,
+    *,
+    cache_path: Path | None = None,
+    cache_ttl_seconds: int = 3600,
+) -> dict[str, Any]:
+    """Acquire genuine data through one cached session and publish typed Parquet.
 
     All provider requests and validation finish before any existing dataset is
-    replaced. CSV files are individually replaced atomically and the manifest
+    replaced. Parquet files are individually replaced atomically and the manifest
     is replaced last. Readers must verify manifest checksums; this detects a
     concurrent refresh or interruption during publication. A lock file prevents
     two ingestion processes from writing the same directory concurrently.
@@ -202,6 +283,8 @@ def ingest_data(data_dir: Path, tickers: Sequence[str] = DEFAULT_TICKERS) -> dic
     Args:
         data_dir: Project data directory; created if necessary.
         tickers: Unique Yahoo equity symbols; defaults to AAPL, MSFT, and TSLA.
+        cache_path: SQLite HTTP cache; defaults to ``../.cache/yfinance.sqlite``.
+        cache_ttl_seconds: Maximum cache age for successful public market responses.
 
     Returns:
         The schema/provenance manifest also saved to ``manifest.json``.
@@ -215,7 +298,16 @@ def ingest_data(data_dir: Path, tickers: Sequence[str] = DEFAULT_TICKERS) -> dic
         raise IngestionError("Provide at least one unique ticker")
     if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol) for symbol in symbols):
         raise IngestionError("Tickers must be equity symbols without path separators")
+    if isinstance(cache_ttl_seconds, bool) or not isinstance(cache_ttl_seconds, int):
+        raise IngestionError("Cache TTL must be a positive integer number of seconds")
+    if cache_ttl_seconds <= 0:
+        raise IngestionError("Cache TTL must be a positive integer number of seconds")
     destination = Path(data_dir).expanduser().resolve()
+    response_cache = (
+        Path(cache_path).expanduser().resolve()
+        if cache_path is not None
+        else destination.parent / ".cache" / "yfinance.sqlite"
+    )
     destination.mkdir(parents=True, exist_ok=True)
     lock_path = destination / ".ingestion.lock"
     try:
@@ -230,7 +322,7 @@ def ingest_data(data_dir: Path, tickers: Sequence[str] = DEFAULT_TICKERS) -> dic
         with lock:
             lock.write(fetched_at)
         manifest: dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
             "fetched_at": fetched_at,
             "source": "Yahoo Finance via yfinance",
             "yfinance_version": yf.__version__,
@@ -244,19 +336,35 @@ def ingest_data(data_dir: Path, tickers: Sequence[str] = DEFAULT_TICKERS) -> dic
             "interval": "1d",
             "auto_adjust": False,
             "tickers": list(symbols),
+            "http_cache": {
+                "backend": "requests-cache SQLite",
+                "ttl_seconds": cache_ttl_seconds,
+                "timestamp_semantics": (
+                    "fetched_at and FetchedAt record this acquisition, which can reuse successful "
+                    "HTTP responses within the cache TTL. They do not assert source freshness. "
+                    "The provider may itself return older market or reporting observations."
+                ),
+            },
             "datasets": [],
         }
-        with tempfile.TemporaryDirectory(prefix=".ingestion-", dir=destination) as temporary:
+        with (
+            tempfile.TemporaryDirectory(prefix=".ingestion-", dir=destination) as temporary,
+            create_cached_session(response_cache, expire_after=cache_ttl_seconds) as session,
+        ):
             staging = Path(temporary)
             for ticker in symbols:
                 LOGGER.info("Downloading one year of real market data for %s", ticker)
-                prices, financials, info = _download(ticker, fetched_at)
+                prices, financials, info = _download(ticker, fetched_at, session=session)
                 currency = info.get("currency")
                 if not isinstance(currency, str):
                     currency = None
                 for kind, frame in (("prices", prices), ("financials", financials)):
-                    path = staging / f"{ticker}_{kind}.csv"
-                    frame.to_csv(path, index=False, lineterminator="\n")
+                    path = staging / f"{ticker}_{kind}.parquet"
+                    schema = PRICE_SCHEMA if kind == "prices" else FINANCIAL_SCHEMA
+                    table = pa.Table.from_pandas(
+                        frame, schema=schema, preserve_index=False, safe=True
+                    )
+                    pq.write_table(table, path, compression="zstd", version="2.6")
                     manifest["datasets"].append(
                         _describe_dataset(path, frame, ticker=ticker, kind=kind, currency=currency)
                     )

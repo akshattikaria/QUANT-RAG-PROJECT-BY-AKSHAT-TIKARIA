@@ -2,3 +2,4 @@
 langchain-experimental==0.4.2
 numpy==2.5.5
 pandas==2.3.3
+pyarrow==24.0.0

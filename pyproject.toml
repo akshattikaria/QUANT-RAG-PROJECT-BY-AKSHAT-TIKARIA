@@ -1,6 +1,6 @@
 [project]
 name = "quant-rag"
-version = "0.1.0"
+version = "0.2.0"
 description = "Schema retrieval and isolated quantitative analysis over real Yahoo Finance data"
 requires-python = ">=3.12"
 
