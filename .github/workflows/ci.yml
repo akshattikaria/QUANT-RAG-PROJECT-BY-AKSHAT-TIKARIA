@@ -6,29 +6,30 @@ jobs:
   quality:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-14]
+        # FAISS wheels support macOS 14 ARM64 and macOS 15 Intel.
+        os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v7
         with:
+          version: '0.13.9'
           python-version: '3.12'
-          cache: pip
-      - run: python -m pip install -r requirements-dev.txt
-      - run: ruff check .
-      - run: ruff format --check .
-      - run: mypy agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py yfinance_cache.py
-      - run: pytest -m 'not docker and not live'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: make sync
+      - run: make check
+      - run: make test
   sandbox:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v7
         with:
+          version: '0.13.9'
           python-version: '3.12'
-          cache: pip
-      - run: python -m pip install -r requirements-dev.txt
-      - run: docker build -f Dockerfile.sandbox -t quant-rag-sandbox:local .
-      - run: pytest -m docker
-        env:
-          QUANT_RAG_RUN_DOCKER_TESTS: '1'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: make sync
+      - run: make sandbox
+      - run: make test-docker

@@ -7,8 +7,10 @@ provenance. Python errors and invalid output trigger a bounded code-repair loop.
 
 ## Quick start: Apple Silicon macOS or Linux
 
-Use Python **3.12** and a running Docker Engine or Docker Desktop. The pinned
-native wheels require macOS **14 or newer**. On Apple Silicon,
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
+(**0.13.9**, the version used in CI), `make`, and a running Docker Engine or Docker
+Desktop. The project selects Python **3.12**; uv can install it for you. The pinned
+native wheels require macOS **14 or newer on Apple Silicon** (**15 or newer on Intel**). On Apple Silicon,
 use native ARM64 Python and Docker Desktop; no Rosetta or Intel-only FAISS build is
 required. The Dockerfile uses a multi-architecture Python base image. All host
 paths use `pathlib`. Generated scripts use the worker-provided `DATA_DIR` Path,
@@ -17,16 +19,20 @@ which points to `/data` in Docker or a temporary snapshot directory in local mod
 ```sh
 git clone https://github.com/akshattikaria/QUANT-RAG-PROGECT-BY-AKSHAT-TIKARIA.git
 cd QUANT-RAG-PROGECT-BY-AKSHAT-TIKARIA
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-docker build -f Dockerfile.sandbox -t quant-rag-sandbox:local .
+uv python install 3.12
+make sync
+make sandbox
 cp .env.example .env
-python main.py ingest
-python main.py index
-python main.py demo
-python main.py demo --repair
+make run ARGS='ingest'
+make run ARGS='index'
+make run ARGS='demo'
+make run ARGS='demo --repair'
 ```
+
+`make sync` runs `uv sync --locked`, creating `.venv` with the locked application
+and development dependencies. Commands run through `uv run --locked`; activating
+the environment is unnecessary. For application-only installation, use
+`uv sync --locked --no-dev` and `uv run --locked --no-dev python main.py ...`.
 
 `demo` requires authentic downloaded Parquet files and the configured execution backend. Only the
 LLM responses are scripted. `--repair` deliberately generates a nonexistent
@@ -44,9 +50,8 @@ USE_DOCKER_SANDBOX=False
 
 Both `ask` and `demo` then use a fresh lightweight Python subprocess running the
 same LangChain REPL worker. Docker is not required, inspected, started, or used
-for cleanup in this mode. Install the normal requirements; you can skip the
-Docker image build. The agent's result validation and self-repair loop are the
-same for both backends.
+for cleanup in this mode. Run `make sync` as usual; you can skip `make sandbox`.
+The agent's result validation and self-repair loop are the same for both backends.
 
 Subprocess mode is for **trusted local testing**. It runs with your user account's
 filesystem and network access, without Docker's CPU/memory quotas or isolation.
@@ -60,8 +65,8 @@ automatically switches to local execution.
 For arbitrary questions, put your own `GOOGLE_API_KEY` in your local `.env`, then:
 
 ```sh
-python main.py ask "What is the 30-day moving average of AAPL?"
-python main.py ask "Compare the annualized daily return volatility of AAPL and MSFT."
+make run ARGS='ask "What is the 30-day moving average of AAPL?"'
+make run ARGS='ask "Compare the annualized daily return volatility of AAPL and MSFT."'
 ```
 
 Do not paste keys into code or commit `.env`. Exported environment variables take
@@ -121,8 +126,10 @@ this acquisition, which may reuse cached data; it is not the provider’s update
 
 ### Migrating an existing checkout
 
-Install the updated requirements, rebuild `quant-rag-sandbox:local` when using Docker, then rerun
-`python main.py ingest` and `python main.py index`. Version-1 CSV manifests and
+Run `make sync` to update an existing `.venv` from `uv.lock`; the four former
+requirements files are replaced by `pyproject.toml` and the generated lockfile.
+Rebuild with `make sandbox` when using Docker, then rerun
+`make run ARGS='ingest'` and `make run ARGS='index'`. Version-1 CSV manifests and
 old vector indexes are rejected with migration instructions. Existing CSV files
 are not deleted or silently converted; the new manifest references only typed
 Parquet files. If Yahoo is unavailable, ingestion still fails rather than inventing
@@ -177,14 +184,29 @@ flag described above; there is no automatic host-REPL fallback.
 ## Tests and checks
 
 ```sh
-python -m pip install -r requirements-dev.txt
-ruff check .
-ruff format --check .
-mypy agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py yfinance_cache.py
-pytest -m 'not docker and not live'
-QUANT_RAG_RUN_DOCKER_TESTS=1 pytest -m docker
-QUANT_RAG_RUN_LIVE_TESTS=1 pytest -m live
+make sync
+make check
+make test
+make sandbox
+make test-docker
+# Opt-in: requires Yahoo Finance access and the built Docker sandbox image.
+make test-live
 ```
+
+| Command | Purpose |
+| --- | --- |
+| `make run` | Show CLI help; pass a subcommand with `ARGS='...'` |
+| `make sync` | Install the locked application and development dependencies |
+| `make check` | Run Ruff lint/format checks and Mypy |
+| `make test` | Run tests that do not need Docker or live Yahoo access |
+| `make sandbox` | Build `quant-rag-sandbox:local` |
+| `make test-docker` | Run the opt-in Docker integration tests |
+| `make test-live` | Run the opt-in real-data pipeline test |
+| `make clean` | Remove generated Python, test, lint, type-check and build caches |
+| `make help` | List available commands |
+
+`make clean` preserves `.venv`, `.env`, financial data, vector indexes, the SQLite
+HTTP cache, and `work/`. It does not uninstall dependencies or erase acquired data.
 
 Cache tests use a local HTTP server and real SQLite/curl requests to check cache
 persistence, expiry, query separation, and bypass behavior without accessing Yahoo.
@@ -194,9 +216,17 @@ failure boundaries. They do not populate production `data/`. Docker tests run
 real REPL processes and check timeouts, output exhaustion, permissions, isolation,
 and error capture. The opt-in live pipeline test downloads actual Yahoo Finance
 data and uses only scripted LLM responses. Live external-service tests are kept
-out of default CI. CI includes Python 3.12 Linux/macOS checks and Linux Docker tests.
-`requirements-lock.txt` records the tested Python environment's transitive versions;
-`requirements.txt` is the supported direct-dependency install surface.
+out of default CI. CI uses the same locked `uv` and Make commands for Python 3.12
+Linux/macOS checks and Linux Docker tests.
+
+`pyproject.toml` is the sole dependency manifest: application dependencies live in
+`project.dependencies`, development tools in the `dev` dependency group, and the
+minimal REPL dependencies in the `sandbox` group. `uv.lock` records the resolved
+versions for all groups. The Docker build installs only the sandbox group with
+`uv sync --locked --only-group sandbox`, keeping host-only services out of the
+worker image. Edit `pyproject.toml`, run `uv lock`, and commit both files when
+changing dependencies; routine installation and CI use `--locked` to reject an
+out-of-date lockfile. No requirements export is needed.
 
 ## Operations and troubleshooting
 

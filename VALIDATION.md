@@ -1,5 +1,42 @@
 # Validation record
 
+## Unified dependency workflow
+
+`pyproject.toml` now declares application dependencies and the `dev` and `sandbox`
+dependency groups. The generated `uv.lock` replaces the former pip-freeze file;
+all four requirements files are retired. `make sync` installs locked dependencies,
+`make check` runs the static checks, and `make test` selects the tests that do not
+require Docker or live Yahoo access. `make run ARGS='...'` executes the CLI in the
+managed environment. CI uses these commands on Python 3.12 Linux/macOS, with a
+separate Linux Docker job. The sandbox image installs only its dependency group
+from the same manifest and lockfile.
+
+Validated locally with uv 0.13.9 and host Python 3.12.14 on Linux:
+
+- `make sync`, `uv lock --check`, `uv sync --locked --check`, and `uv pip check`
+  passed. All original direct dependency pins are retained; the new lock resolves
+  98 packages across the application and dependency groups.
+- `make check` passed Ruff lint/format checks and Mypy for the eight application
+  modules plus the cleanup helper.
+- `make test` passed **201 tests**; `make test-docker` passed **4 tests** against
+  the rebuilt image, which installs 55 worker dependencies from the same lock.
+- `make run` and `make run ARGS='ask --help'` displayed CLI help successfully.
+  The updated legacy-manifest migration message passed its focused test.
+- `make clean` ran successfully. Isolated cleanup fixtures verified idempotence,
+  paths with spaces, and preservation of configuration, data, environments,
+  SQLite caches, work files, and symlink targets.
+- Offline locked install dry runs selected dependencies for macOS 14 ARM64 and
+  macOS 15 Intel. Actual macOS execution was not performed in this Linux session;
+  CI targets macOS 15 to satisfy FAISS's Intel wheel minimum.
+- Workflow YAML and manifest parsing, requirements-file removal, and
+  `git diff --check` passed.
+
+The initial Docker build encountered the cloud proxy's certificate trust error.
+The successful build used a temporary Dockerfile with the cloud's combined CA
+bundle mounted as a BuildKit secret for `uv sync`. TLS verification remained
+enabled; no certificate or environment-specific trust setting was committed.
+The suite reports an upstream `langchain-community` deprecation warning.
+
 ## Configurable execution backend
 
 `USE_DOCKER_SANDBOX` defaults to `True`. Setting it to `False` in `.env` selects
@@ -58,15 +95,16 @@ No authentic data files were downloaded and no complete real-market pipeline
 run is claimed. Production `data/` contains acquisition instructions only. Cache
 fixtures never substitute for authentic financial data in production ingestion.
 
-On a machine with Yahoo access, install the updated requirements, rebuild the
-sandbox image if using Docker, and run:
+On a machine with Yahoo access, run `make sync`, rebuild with `make sandbox`
+if using Docker, and run:
 
 ```sh
-python main.py ingest
-python main.py index
-python main.py demo
-python main.py demo --repair
-QUANT_RAG_RUN_LIVE_TESTS=1 pytest -m live
+make run ARGS='ingest'
+make run ARGS='index'
+make run ARGS='demo'
+make run ARGS='demo --repair'
+# The opt-in integration test requires the built Docker sandbox image.
+make test-live
 ```
 
 The live test verifies all three mature default tickers have at least 200

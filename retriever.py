@@ -325,8 +325,8 @@ def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
     entries = manifest.get("datasets")
     if manifest.get("schema_version") == 1:
         raise RetrievalError(
-            "Legacy CSV manifest is unsupported; rerun `python main.py ingest` "
-            "and `python main.py index` to migrate to typed Parquet"
+            "Legacy CSV manifest is unsupported; rerun `make run ARGS='ingest'` "
+            "and `make run ARGS='index'` to migrate to typed Parquet"
         )
     if manifest.get("schema_version") != 2 or not isinstance(entries, list):
         raise RetrievalError("Unsupported or malformed Parquet data manifest")
