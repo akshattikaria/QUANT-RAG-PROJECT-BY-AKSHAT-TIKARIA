@@ -40,12 +40,32 @@ def test_real_yfinance_to_faiss_to_repl_with_self_repair(
     assert all(
         dataset["source"] == "Yahoo Finance via yfinance" for dataset in manifest["datasets"]
     )
+    price_datasets = [dataset for dataset in manifest["datasets"] if dataset["kind"] == "prices"]
+    assert len(price_datasets) == len(DEFAULT_TICKERS)
+    assert {dataset["ticker"] for dataset in price_datasets} == set(DEFAULT_TICKERS)
+    required_columns = {"Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"}
+    price_frames: dict[str, pd.DataFrame] = {}
+    for dataset in price_datasets:
+        ticker = dataset["ticker"]
+        prices = pd.read_csv(settings.data_dir / dataset["file"], parse_dates=["Date"])
+        assert required_columns <= set(prices.columns), f"{ticker} price schema is incomplete"
+        assert [column["name"] for column in dataset["columns"]] == list(prices.columns)
+        assert dataset["rows"] == len(prices)
+        # These three mature equities should have approximately a full trading year.
+        # Fail acceptance if the provider silently returns only a short history.
+        assert len(prices) >= 200, f"{ticker} returned fewer than 200 trading observations"
+        assert prices["Date"].is_monotonic_increasing
+        assert prices["Date"].is_unique
+        first_date, last_date = prices["Date"].iloc[[0, -1]]
+        assert (last_date - first_date).days >= 330, f"{ticker} returned truncated year coverage"
+        assert dataset["date_start"] == first_date.strftime("%Y-%m-%d")
+        assert dataset["date_end"] == last_date.strftime("%Y-%m-%d")
+        price_frames[ticker] = prices
     SchemaRetriever.build(settings.data_dir, settings.index_dir)
     loaded = SchemaRetriever.load(settings.data_dir, settings.index_dir)
     documents = loaded.retrieve("What is the 30-day moving average of AAPL?")
     assert documents and {document.metadata["ticker"] for document in documents} == {"AAPL"}
-    frame = pd.read_csv(settings.data_dir / "AAPL_prices.csv", parse_dates=["Date"])
-    frame = frame.sort_values("Date")
+    frame = price_frames["AAPL"]
     expected = math.fsum(float(value) for value in frame["Adj Close"].tail(30)) / 30
     for repair in (False, True):
         result = run_demo(settings, repair=repair)

@@ -22,7 +22,9 @@ Validated in the connected Linux cloud workspace with Python 3.12.14 and Docker
   The pins require macOS **14 or newer**. Actual execution on a Mac was not tested
   in this Linux environment; a macOS CI job is provided but has not run remotely.
 - Gemini integration configuration was tested with a dummy key and intercepted
-  constructor. Agent tests use deterministic LLM responses. No real key was used
+  constructor. The actual `ChatGoogleGenerativeAI` SDK also initialized
+  successfully with a placeholder key, without invoking the model. Agent tests
+  use deterministic LLM responses. No real key was used
   and no live Gemini call was made, as requested.
 
 ## Blocked live-data acceptance check
@@ -33,6 +35,15 @@ Yahoo Finance. Environment status confirmed restricted networking with no Yahoo
 hostname grants. Two narrow environment-change requests returned:
 
 > The confirmation did not complete. No settings changed.
+
+On resuming the goal, access remained blocked. A subsequent narrow grant request
+was explicitly rejected by the environment service:
+
+> The published configuration does not allow this network access.
+
+The owner must edit and publish the source environment configuration to permit
+the Yahoo hosts before a session-level access request can succeed. This is an
+environment policy restriction, not a yfinance parsing error or missing API key.
 
 No authentic CSVs were downloaded, no production FAISS index was built, and the
 live end-to-end demo was **not** claimed as passing. Production `data/` contains
@@ -48,6 +59,10 @@ python main.py demo
 python main.py demo --repair
 QUANT_RAG_RUN_LIVE_TESTS=1 pytest -m live
 ```
+
+The live acceptance test additionally requires at least 200 observations spanning
+at least 330 calendar days for each of the three mature default tickers, and
+checks that manifest coverage matches the CSV rows.
 
 Required Yahoo hosts: `query1.finance.yahoo.com`, `query2.finance.yahoo.com`,
 `fc.yahoo.com`, `finance.yahoo.com`, `consent.yahoo.com`, `guce.yahoo.com`.
