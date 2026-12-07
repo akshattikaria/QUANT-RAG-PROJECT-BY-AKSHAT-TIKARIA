@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!Dockerfile.dockerignore
+!pyproject.toml
+!uv.lock
+!api.py
+!api_config.py
+!agent.py
+!config.py
+!data_ingestion.py
+!main.py
+!retriever.py
+!sandbox.py
+!sandbox_worker.py
+!yfinance_cache.py
+!uploads.py

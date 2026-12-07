@@ -1,6 +1,6 @@
 [project]
 name = "quant-rag"
-version = "0.2.0"
+version = "0.3.0"
 description = "Schema retrieval and isolated quantitative analysis over real Yahoo Finance data"
 requires-python = ">=3.12"
 dependencies = [
@@ -18,6 +18,12 @@ dependencies = [
   "requests==2.34.2",
   "curl-cffi==0.17.0",
   "pyarrow==24.0.0",
+  "fastapi==0.165.1",
+  "uvicorn==0.55.0",
+  "python-multipart==0.0.34",
+  "openpyxl==3.1.5",
+  "xlrd==2.0.2",
+  "defusedxml==0.7.1",
 ]
 
 [dependency-groups]
@@ -27,6 +33,7 @@ dev = [
   "ruff==0.17.6",
   "mypy==1.20.2",
   "pandas-stubs==2.3.3.260113",
+  "httpx==0.29.0",
 ]
 # uv resolves all groups together. The project pins above also constrain this
 # worker-only subset, so host and sandbox share the same numerical versions.
@@ -49,6 +56,7 @@ markers = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+extend-exclude = ["frontend", "work"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

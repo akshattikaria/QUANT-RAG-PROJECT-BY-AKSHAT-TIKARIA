@@ -5,12 +5,18 @@ PYTHON ?= python3
 ARGS ?= --help
 SANDBOX_IMAGE ?= quant-rag-sandbox:local
 
-.PHONY: help sync run test check sandbox test-docker test-live clean
+.PHONY: help sync run test check sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build
 
 help:
 	@printf '%s\n' \
 	  'make sync         Install the locked runtime and development dependencies' \
 	  'make run          Show CLI help; pass ARGS="ingest", "index", or "demo"' \
+	  'make api          Serve FastAPI on port 9000' \
+	  'make api-image    Build the Cloud Run backend container' \
+	  'make frontend-install  Install the locked frontend dependencies' \
+	  'make frontend-dev      Serve the Next.js UI on port 3000' \
+	  'make frontend-check    Check frontend lint, types, and tests' \
+	  'make frontend-build    Build the Vercel-ready frontend' \
 	  'make test         Run tests without Docker, Yahoo Finance, or API keys' \
 	  'make check        Check lint, formatting, and types' \
 	  'make sandbox      Build the Docker sandbox image' \
@@ -30,7 +36,27 @@ test:
 check:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
-	$(UV) run --locked mypy agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py yfinance_cache.py scripts/clean.py
+	$(UV) run --locked mypy api.py api_config.py agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py
+
+api:
+	$(UV) run --locked uvicorn api:app --host 0.0.0.0 --port 9000 --no-access-log
+
+api-image:
+	docker build -f Dockerfile -t quant-rag-api:local .
+
+frontend-install:
+	npm --prefix frontend ci
+
+frontend-dev:
+	npm --prefix frontend run dev
+
+frontend-check:
+	npm --prefix frontend run lint
+	npm --prefix frontend run typecheck
+	npm --prefix frontend test
+
+frontend-build:
+	npm --prefix frontend run build
 
 sandbox:
 	docker build -f Dockerfile.sandbox -t $(SANDBOX_IMAGE) .

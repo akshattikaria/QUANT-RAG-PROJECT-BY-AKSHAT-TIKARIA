@@ -1,5 +1,51 @@
 # Validation record
 
+## API, search interface, and custom uploads
+
+The current migration adds an authenticated asynchronous FastAPI service and an
+independent Next.js frontend. The main interface presents a search question and
+numerical answer; Python is hidden under **View Code**. CSV/Excel imports produce
+typed Parquet and a combined FAISS index using immutable workspace versions.
+Uploads are capped at 4 MiB to fit the Vercel proxy request limit.
+
+Validated on Linux with Python 3.12.14, uv 0.13.9, and Node.js 24.22.3:
+
+- `make check` passed Ruff lint/format checks and Mypy for 12 application files.
+  `uv lock --check` and `uv pip check` passed.
+- `make test` passed **292 tests**, including authenticated API operations,
+  multipart/body limits, shared admission control, cancellation/deadline handling,
+  real subprocess error repair, and CSV/XLSX/XLS parsing and publication.
+  Blank trailing Excel cells retain their null values. Failed imports leave the
+  previous immutable data/index snapshot intact.
+- Frontend lint and TypeScript checks passed; **29 frontend tests** passed.
+  `npm run build` produced the production Next.js application. Origin regression
+  tests cover Next's internal bind address differing from the browser's Host.
+- Headless Chromium exercised the production frontend and real FastAPI service:
+  authenticated CSV upload, Parquet conversion, FAISS indexing, a scripted model's
+  intentional KeyError, successful repair in a real Python REPL subprocess, and
+  the correct numerical result **600**. The code was initially collapsed and
+  expanded under **View Code**. Desktop and 390-pixel mobile screenshots were
+  inspected; mobile had no horizontal overflow and no browser runtime errors.
+- A second browser check dragged a legacy Excel fixture onto the mobile upload
+  component, verified its stored-values notice, and obtained the correct result
+  **6** through the same repair loop. Both uploaded datasets remained indexed.
+- The rebuilt API image started as UID **10001** on an alternate Cloud Run
+  `PORT=9090`. Its health check, unauthorized-request rejection, authenticated
+  OpenAPI schema, CSV upload, and indexed dataset catalog passed without provider
+  credentials. The image uses Python 3.12.16; a temporary BuildKit secret supplied
+  the cloud proxy CA for installation, with no certificate committed or baked in.
+- The local Docker sandbox recheck hit its 30-second wall-clock deadline while
+  this cloud's rootless `vfs` driver was creating the container. No successful
+  local Docker execution is claimed for this revision; its timeout and resource
+  limits remain unchanged. The separate GitHub Actions sandbox job builds the
+  worker and runs all four Docker integration tests on its Docker runner.
+
+The browser checks used explicitly synthetic test files and scripted model output;
+the API, upload storage, FAISS retrieval, and REPL execution were real. Live Yahoo
+validation remains waived, and no real Gemini API call or cloud deployment is
+claimed. Production data and credentials are not part of this commit. The suite
+reports upstream LangChain Community and OpenTelemetry deprecation warnings.
+
 ## Unified dependency workflow
 
 `pyproject.toml` now declares application dependencies and the `dev` and `sandbox`

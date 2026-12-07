@@ -238,3 +238,109 @@ def test_context_preserves_arrow_types_and_nullability(tmp_path: Path) -> None:
     assert "FetchedAt (timestamp[ns, tz=UTC], nullable=False)" in by_kind["financials"].page_content
     assert "marketCap (int64, nullable=True)" in by_kind["financials"].page_content
     assert all(document.metadata["format"] == "parquet" for document in documents)
+
+
+def add_custom_dataset(data: Path, manifest: dict, *, upload_id: str = "a" * 32) -> dict:
+    """Add synthetic user-upload provenance with its own acquisition timestamp."""
+    table = pa.table(
+        {
+            "Month": pa.array(
+                [datetime(2025, 2, 1), datetime(2025, 2, 2)], type=pa.timestamp("ns")
+            ),
+            "OPERATINGCOST": pa.array([10.0, 20.0], type=pa.float64()),
+        }
+    )
+    filename = f"upload_{upload_id}.parquet"
+    pq.write_table(table, data / filename)
+    entry = {
+        "file": filename,
+        "ticker": "U" + upload_id[:14].upper(),
+        "kind": "custom",
+        "format": "parquet",
+        "source": "user_upload",
+        "display_name": "budget.csv" if upload_id == "a" * 32 else "revenue.xlsx",
+        "upload_id": upload_id,
+        "fetched_at": "2026-03-01T10:30:00+00:00",
+        "date_start": "2025-02-01",
+        "date_end": "2025-02-02",
+        "date_column": "Month",
+        "rows": table.num_rows,
+        "sha256": hashlib.sha256((data / filename).read_bytes()).hexdigest(),
+        "columns": [
+            {"name": field.name, "dtype": str(field.type), "nullable": field.nullable}
+            for field in table.schema
+        ],
+    }
+    manifest["datasets"].append(entry)
+    (data / "manifest.json").write_text(json.dumps(manifest))
+    return entry
+
+
+def test_custom_schema_roundtrip_preserves_source_dates_and_provenance(tmp_path: Path) -> None:
+    data, index = tmp_path / "data", tmp_path / "index"
+    manifest = make_manifest(data)
+    entry = add_custom_dataset(data, manifest)
+    SchemaRetriever.build(data, index)
+    retriever = SchemaRetriever.load(data, index)
+    documents = retriever.retrieve("Sum OPERATINGCOST in budget.csv", k=1)
+    assert len(documents) == 1
+    document = documents[0]
+    assert document.metadata["file"] == entry["file"]
+    assert document.metadata["fetched_at"] == "2026-03-01T10:30:00+00:00"
+    assert document.metadata["source"] == "user_upload"
+    assert "budget.csv" in document.page_content
+    assert "OPERATINGCOST (double" in document.page_content
+    assert "not Yahoo Finance data" in document.page_content
+    market = retriever.retrieve("AAPL prices")
+    assert all(doc.metadata["fetched_at"] == "2000-01-02T00:00:00Z" for doc in market)
+    with pytest.raises(RetrievalError, match="NVDA"):
+        retriever.retrieve("Compare budget.csv and $NVDA")
+    with pytest.raises(RetrievalError, match="NVDA"):
+        retriever.retrieve("Compare budget.csv and ticker NVDA")
+
+
+def test_custom_and_market_coverage_survive_explicit_ticker_filter(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    manifest = make_manifest(data)
+    first = add_custom_dataset(data, manifest)
+    second = add_custom_dataset(data, manifest, upload_id="b" * 32)
+    retriever = SchemaRetriever.build(data, tmp_path / "index")
+    documents = retriever.retrieve("Compare AAPL prices and uploaded OPERATINGCOST", k=1)
+    assert {doc.metadata["kind"] for doc in documents} == {"prices", "custom"}
+    documents = retriever.retrieve("Compare AAPL with budget.csv and revenue.xlsx", k=1)
+    filenames = {doc.metadata["file"] for doc in documents}
+    assert first["file"] in filenames and second["file"] in filenames
+    assert any(doc.metadata["ticker"] == "AAPL" for doc in documents)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("source", "yahoo"),
+        ("display_name", "../budget.csv"),
+        ("upload_id", "invalid"),
+        ("date_start", "2026-01-01"),
+        ("date_column", "missing"),
+        ("fetched_at", "2026-03-01"),
+    ],
+)
+def test_invalid_custom_provenance_is_rejected(tmp_path: Path, field: str, value: str) -> None:
+    data = tmp_path / "data"
+    manifest = make_manifest(data)
+    entry = add_custom_dataset(data, manifest)
+    entry[field] = value
+    (data / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(RetrievalError):
+        SchemaRetriever.build(data, tmp_path / "index")
+
+
+def test_independently_fetched_market_snapshot_keeps_its_date(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    manifest = make_manifest(data)
+    manifest["datasets"][1]["fetched_at"] = "2000-01-03T12:00:00Z"
+    add_custom_dataset(data, manifest)
+    retriever = SchemaRetriever.build(data, tmp_path / "index")
+    financials = next(
+        doc for doc in retriever.retrieve("AAPL") if doc.metadata["kind"] == "financials"
+    )
+    assert financials.metadata["fetched_at"] == "2000-01-03T12:00:00Z"

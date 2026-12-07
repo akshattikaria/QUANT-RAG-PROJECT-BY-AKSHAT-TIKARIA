@@ -385,7 +385,7 @@ class DockerSandbox(_ExecutionBase):
                 if result.success:
                     LOGGER.info("Sandbox calculation completed")
                 else:
-                    LOGGER.error("Sandbox calculation failed: %s", result.error)
+                    LOGGER.error("Sandbox calculation failed")
                 return result
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             LOGGER.error("Sandbox execution failed (%s)", type(error).__name__)
@@ -460,7 +460,7 @@ class SubprocessSandbox(_ExecutionBase):
                 if result.success:
                     LOGGER.info("Local subprocess calculation completed")
                 else:
-                    LOGGER.error("Local subprocess calculation failed: %s", result.error)
+                    LOGGER.error("Local subprocess calculation failed")
                 return result
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             LOGGER.error("Local subprocess execution failed (%s)", type(error).__name__)

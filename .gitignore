@@ -18,3 +18,11 @@ data/.ingestion.lock
 .cache/
 *.sqlite
 *.sqlite-*
+node_modules/
+.next/
+.vercel/
+*.tsbuildinfo
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+.workspace/

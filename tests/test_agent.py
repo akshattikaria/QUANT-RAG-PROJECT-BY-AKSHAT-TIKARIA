@@ -139,6 +139,21 @@ def test_python_error_is_given_to_model_and_corrected(error: str) -> None:
     assert len(sandbox.calls) == 2
 
 
+def test_generated_error_is_repair_context_but_never_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A generated exception may contain sensitive values that must stay out of logs."""
+    sentinel = "private-generated-error-sentinel"
+    model = ScriptedModel(["bad program", "corrected program"])
+    sandbox = ScriptedSandbox(
+        [StubExecution(False, error=f"ValueError: {sentinel}"), StubExecution(True, valid_output())]
+    )
+    result = QuantAgent(model, StubRetriever(), sandbox).answer("AAPL average")
+    assert result.attempts == 2
+    assert sentinel in model.calls[1][-1].content
+    assert sentinel not in caplog.text
+
+
 @pytest.mark.parametrize(
     "invalid",
     [
@@ -259,6 +274,33 @@ def test_fundamental_as_of_must_equal_snapshot_day() -> None:
     assert result.as_of == "2026-01-02"
     assert "date coverage" in model.calls[1][-1].content
     assert all(call[2] == {"AAPL_financials.parquet": "a" * 64} for call in sandbox.calls)
+
+
+@pytest.mark.parametrize("has_dates", [True, False])
+def test_custom_dataset_uses_coverage_or_its_own_upload_date(has_dates: bool) -> None:
+    """An upload's as_of semantics must not inherit an unrelated Yahoo snapshot."""
+    retriever = StubRetriever()
+    retriever.documents[0].metadata.update(
+        kind="custom",
+        source="user_upload",
+        display_name="budget.csv",
+        fetched_at="2026-01-02T12:00:00+00:00",
+        date_start="2026-01-01" if has_dates else None,
+        date_end="2026-01-02" if has_dates else None,
+        date_column="Month" if has_dates else None,
+    )
+    model = ScriptedModel(["wrong date", "correct date"])
+    sandbox = ScriptedSandbox(
+        [
+            StubExecution(True, valid_output().replace("2026-01-02", "2025-01-03")),
+            StubExecution(True, valid_output()),
+        ]
+    )
+    result = QuantAgent(model, retriever, sandbox).answer("Total in uploaded budget.csv")
+    assert result.attempts == 2
+    assert result.as_of == "2026-01-02"
+    assert "uploaded snapshot" in model.calls[0][0].content
+    assert "date coverage" in model.calls[1][-1].content
 
 
 def test_real_subprocess_backend_repairs_keyerror_without_docker(

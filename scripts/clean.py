@@ -9,8 +9,17 @@ from pathlib import Path
 
 def clean(root: Path) -> None:
     """Clean a project tree while preserving environments, data, and caches."""
-    protected = {".git", ".venv", ".cache", "data", "vector_store", "work"}
-    generated = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+    protected = {
+        ".git",
+        ".venv",
+        ".cache",
+        ".workspace",
+        "data",
+        "vector_store",
+        "work",
+        "node_modules",
+    }
+    generated = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next"}
     root_artifacts = {"build", "dist", "htmlcov"}
     for current, directories, files in os.walk(root, followlinks=False):
         directory = Path(current)
@@ -25,7 +34,7 @@ def clean(root: Path) -> None:
                 shutil.rmtree(path)
                 directories.remove(name)
         for name in files:
-            if name.endswith((".pyc", ".pyo")) or (
+            if name.endswith((".pyc", ".pyo", ".tsbuildinfo")) or (
                 directory == root
                 and (name == "coverage.xml" or name == ".coverage" or name.startswith(".coverage."))
             ):

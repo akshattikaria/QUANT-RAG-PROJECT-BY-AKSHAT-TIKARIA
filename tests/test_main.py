@@ -26,6 +26,8 @@ CONFIG_VARIABLES = (
     "QUANT_RAG_TIMEOUT_SECONDS",
     "QUANT_RAG_CACHE_TTL_SECONDS",
     "QUANT_RAG_CACHE_PATH",
+    "QUANT_RAG_DATA_DIR",
+    "QUANT_RAG_INDEX_DIR",
     "LOG_LEVEL",
 )
 
@@ -95,6 +97,29 @@ def test_absolute_cache_path_is_preserved(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("QUANT_RAG_CACHE_PATH", str(cache_path))
     settings = Settings.load(tmp_path / "project")
     assert settings.cache_path == cache_path
+
+
+def test_storage_paths_support_external_mounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """API/container data mounts need not live beside the installed application."""
+    monkeypatch.setenv("QUANT_RAG_DATA_DIR", str(tmp_path / "mounted data"))
+    monkeypatch.setenv("QUANT_RAG_INDEX_DIR", "artifacts/index")
+    settings = Settings.load(tmp_path / "project")
+    assert settings.data_dir == tmp_path / "mounted data"
+    assert settings.index_dir == tmp_path / "project/artifacts/index"
+    assert not settings.data_dir.exists()
+    assert not settings.index_dir.exists()
+
+
+@pytest.mark.parametrize("variable", ["QUANT_RAG_DATA_DIR", "QUANT_RAG_INDEX_DIR"])
+def test_empty_storage_path_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """An empty mount setting must not silently address the application directory."""
+    monkeypatch.setenv(variable, " ")
+    with pytest.raises(ValueError, match=variable):
+        Settings.load(tmp_path)
 
 
 @pytest.mark.parametrize(

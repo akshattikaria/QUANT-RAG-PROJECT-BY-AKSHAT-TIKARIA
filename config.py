@@ -25,6 +25,15 @@ def _boolean_setting(value: str, name: str) -> bool:
     raise ValueError(f"{name} must be true or false")
 
 
+def _path_setting(root: Path, name: str, default: str) -> Path:
+    """Resolve mounted storage or local paths without depending on the shell cwd."""
+    value = os.getenv(name, default).strip()
+    if not value:
+        raise ValueError(f"{name} must be a nonempty path")
+    path = Path(value).expanduser()
+    return (path if path.is_absolute() else root / path).resolve()
+
+
 @dataclass(frozen=True)
 class Settings:
     """Non-secret runtime settings resolved relative to the project directory."""
@@ -61,8 +70,8 @@ class Settings:
         if not cache_path.is_absolute():
             cache_path = root / cache_path
         return cls(
-            data_dir=root / "data",
-            index_dir=root / "vector_store",
+            data_dir=_path_setting(root, "QUANT_RAG_DATA_DIR", "data"),
+            index_dir=_path_setting(root, "QUANT_RAG_INDEX_DIR", "vector_store"),
             model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
             sandbox_image=os.getenv("QUANT_RAG_SANDBOX_IMAGE", "quant-rag-sandbox:local"),
             max_attempts=attempts,

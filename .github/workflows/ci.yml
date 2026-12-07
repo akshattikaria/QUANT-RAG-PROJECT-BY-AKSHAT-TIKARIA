@@ -33,3 +33,32 @@ jobs:
       - run: make sync
       - run: make sandbox
       - run: make test-docker
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: make frontend-install
+      - run: make frontend-check
+      - run: make frontend-build
+  api-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make api-image
+      - name: Verify Cloud Run container startup and non-root user
+        run: |
+          docker run --detach --name quant-rag-api-ci --publish 127.0.0.1:9000:9090 --env PORT=9090 quant-rag-api:local
+          trap 'docker logs quant-rag-api-ci; docker rm --force quant-rag-api-ci' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:9000/healthz; then
+              test "$(docker exec quant-rag-api-ci id -u)" = 10001
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1

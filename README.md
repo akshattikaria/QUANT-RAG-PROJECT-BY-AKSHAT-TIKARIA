@@ -5,6 +5,124 @@ calculation, executes it through LangChain's `PythonREPLTool` inside a disposabl
 Docker container by default, and returns the calculated JSON value with its code and data
 provenance. Python errors and invalid output trigger a bounded code-repair loop.
 
+The application has two independently deployable services: a **FastAPI backend**
+in `api.py` and a **Next.js / React / Tailwind frontend** in `frontend/`. The CLI
+remains available for ingestion, indexing, and operational checks. The frontend
+can deploy to Vercel; the backend image supports Google Cloud Run’s port and
+container lifecycle. See [deployment instructions](docs/deployment.md) for the
+execution-mode constraints and production configuration.
+
+## Web application
+
+Install Node.js 24, [uv](https://docs.astral.sh/uv/getting-started/installation/),
+Python 3.12, and `make`. Configure the services, then either upload your own
+financial file or prepare Yahoo Finance data using the CLI setup below:
+
+```sh
+make sync
+make frontend-install
+# If these files do not exist yet:
+cp .env.example .env
+cp frontend/.env.example frontend/.env.local
+```
+
+Set `GOOGLE_API_KEY` and a randomly generated `API_TOKEN` of at least 32 characters
+in the root `.env`. Put the same `API_TOKEN` and
+`API_BASE_URL=http://127.0.0.1:9000` in `frontend/.env.local`. Generate a token with
+`openssl rand -hex 32`; keep its output private. Backend credentials are used only
+by the Next.js server and must never use a `NEXT_PUBLIC_` prefix.
+
+Run each service in its own terminal:
+
+```sh
+make api           # FastAPI on port 9000
+make frontend-dev  # Next.js on port 3000
+```
+
+The main page works like a search engine: ask a financial question and read the
+numerical answer prominently below it. Generated Python stays collapsed under
+**View Code**; source details are also optional. Drag a financial CSV or Excel
+file onto the upload area, or use its file picker, to make your data searchable.
+The page shows upload and calculation errors instead of inventing answers.
+The frontend also needs `FRONTEND_USERNAME` and a strong `FRONTEND_PASSWORD` of at
+least 16 characters for production; its HTTP Basic authentication protects both
+the page and its API proxy. Unconfigured authentication is allowed only in local
+Next.js development mode. Production requires HTTPS.
+
+For trusted local testing without Docker, set both `USE_DOCKER_SANDBOX=False`
+and `API_ALLOW_SUBPROCESS=true` in the backend environment. The second flag is
+an explicit API opt-in: subprocess execution has the host's filesystem and
+network access. It is unsuitable for untrusted users. Cloud Run does not provide
+a nested Docker daemon; its supported setup here is a **trusted single-tenant
+workspace** using this explicit subprocess mode, not a public code-execution
+service. The deployment guide describes this boundary and alternatives.
+
+### Analyze your own financial files
+
+Upload one UTF-8 `.csv`, `.xlsx`, or `.xls` file at a time, up to **4 MiB**. Include
+a header row and at least one numeric column, such as `Revenue` or `Amount`.
+Excel imports the first worksheet; export other sheets separately. For `.xlsx`,
+replace formulas with calculated values before uploading. Legacy `.xls` imports
+stored values without recalculating formulas. Empty cells remain missing values.
+
+The API converts accepted files into typed Parquet, records their schemas and
+checksums, and publishes a new FAISS index containing the uploads alongside any
+managed Yahoo data. Uploaded sources are labeled as user-provided data. You can
+start with uploads alone: importing a file needs neither Yahoo access nor a
+Gemini key, although asking a live question still requires `GOOGLE_API_KEY`.
+After upload, try a question such as “What is the total Revenue in budget.csv?”
+
+Use ISO dates such as `2026-01-31` in a `Date` column when date-based analysis is
+needed. If no unambiguous date column is recognized, the upload snapshot date is
+used for result provenance; it is not presented as a market observation date.
+
+Files belong to one shared trusted workspace. Anyone with its access credentials
+can analyze its uploaded data. Set `QUANT_RAG_WORKSPACE_DIR` to private writable
+storage; the local default is `.workspace/`, excluded from Git. In production,
+use persistent POSIX storage as described in the
+[upload deployment instructions](docs/deployment.md#persistent-upload-workspace).
+
+```mermaid
+flowchart LR
+    Browser[Authenticated browser] --> Web[Next.js frontend / Vercel]
+    Web -->|Server-only bearer token| API[FastAPI / Cloud Run or VM]
+    API --> Uploads[CSV / Excel to typed Parquet + FAISS]
+    Uploads --> Retrieval[Verified Parquet + FAISS schemas]
+    API --> Agent[Quant-RAG agent]
+    Agent --> Retrieval
+    Agent --> Gemini[Gemini code generation]
+    Agent --> Execution[Configured execution backend]
+    Execution --> Result[Numeric result + Python + provenance]
+    Result --> API
+```
+
+### HTTP API
+
+Except for `/healthz`, the routes below require `Authorization: Bearer API_TOKEN`.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /healthz` | Process liveness; does not call Gemini or download data |
+| `GET /readyz` | Checks local configuration, data/index integrity, and the execution backend; returns 503 when not ready |
+| `GET /v1/datasets` | Returns verified dataset metadata; returns 503 when data/index is unavailable |
+| `POST /v1/queries` | Accepts `{"query":"What is the 30-day moving average of AAPL?"}` and returns the executed result |
+| `POST /v1/uploads` | Accepts one multipart `file` field; converts and indexes a CSV/Excel file and returns 201 with `dataset`, `warnings`, and `ready` |
+| `GET /openapi.json` | Authenticated OpenAPI schema; interactive `/docs` and `/redoc` are disabled |
+
+Successful analyses return `query`, `answer`, `value`, `unit`, `as_of`, `attempts`,
+`code`, `sources`, and `request_id`. `value` can be a finite scalar or a nested
+numeric list/object. Errors use `{ "error": { "code": "...", "message": "...", "request_id": "..." } }`
+with an appropriate HTTP status; readiness failures use their status/detail model.
+
+The asynchronous HTTP handlers run blocking agent work outside the event loop.
+The default limit is one upload or analysis per process; excess work receives 429
+instead of entering an unbounded queue. Queries contain 1–8000 characters and
+query bodies are limited to 32 KiB. Upload files are limited to 4 MiB, with a
+separate bounded multipart envelope. The HTTP deadline defaults to 240 seconds. An HTTP
+timeout or disconnect does not free a slot while its underlying work is still
+running. Logs correlate requests without exposing keys or raw query text. See
+[deployment settings](docs/deployment.md#backend-settings) for configuration.
+
 ## Quick start: Apple Silicon macOS or Linux
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
@@ -84,7 +202,11 @@ calls are used by the automated tests. Output JSON goes to stdout; logs go to st
 | `agent.py` | Gemini-compatible generation, error feedback, bounded repair, typed numerical JSON validation |
 | `sandbox.py` | Explicit Docker/subprocess backends, verified Parquet snapshots, deadlines and bounded output |
 | `sandbox_worker.py` | Shared LangChain Python REPL worker, DATA_DIR input path, and structured exception capture |
-| `config.py` | Explicit project `.env` loading and validated settings |
+| `config.py` | Explicit project `.env` loading, data paths, and validated agent settings |
+| `api.py`, `api_config.py` | Authenticated asynchronous endpoints, readiness, request limits, and concurrency control |
+| `uploads.py` | Bounded CSV/Excel parsing, typed Parquet, and atomic combined FAISS snapshots |
+| `frontend/` | Independent Next.js App Router UI, server-side API proxy, and production access control |
+| `Dockerfile` | Non-root FastAPI image with locked runtime dependencies and Cloud Run `PORT` support |
 | `main.py` | `ingest`, `index`, `ask`, and deterministic-LLM `demo` commands |
 
 Ingestion defaults to **AAPL, MSFT, TSLA**. `data/` receives six Parquet files and
@@ -177,9 +299,12 @@ invocation's container. If Docker or the image is absent, execution fails closed
 Docker still shares a kernel on Linux (Docker Desktop supplies a Linux VM on
 macOS). Keep the runtime patched and use a dedicated worker VM or stronger
 isolation for a hostile, multi-tenant deployment. The host Docker daemon and the
-locally built image are trusted. Do not expose this CLI as an unauthenticated
-public code-execution API. Local subprocess execution is available only through the explicit configuration
-flag described above; there is no automatic host-REPL fallback.
+locally built image are trusted. The HTTP service requires bearer authentication,
+and the frontend has its own production access control. Authentication does not
+turn local subprocess execution into an isolation boundary. API subprocess mode
+requires both `USE_DOCKER_SANDBOX=False` and `API_ALLOW_SUBPROCESS=true`; there is
+no automatic host-REPL fallback. Use a dedicated hardened executor for untrusted
+or multi-tenant workloads; an external executor service is not implemented here.
 
 ## Tests and checks
 
@@ -189,6 +314,9 @@ make check
 make test
 make sandbox
 make test-docker
+make frontend-install
+make frontend-check
+make frontend-build
 # Opt-in: requires Yahoo Finance access and the built Docker sandbox image.
 make test-live
 ```
@@ -196,6 +324,12 @@ make test-live
 | Command | Purpose |
 | --- | --- |
 | `make run` | Show CLI help; pass a subcommand with `ARGS='...'` |
+| `make api` | Start FastAPI on port 9000 |
+| `make api-image` | Build the Cloud Run backend container |
+| `make frontend-install` | Install the frontend’s locked npm dependencies |
+| `make frontend-dev` | Start the Next.js development server on port 3000 |
+| `make frontend-check` | Run frontend lint, TypeScript, and unit checks |
+| `make frontend-build` | Build the production Next.js application |
 | `make sync` | Install the locked application and development dependencies |
 | `make check` | Run Ruff lint/format checks and Mypy |
 | `make test` | Run tests that do not need Docker or live Yahoo access |
@@ -206,7 +340,8 @@ make test-live
 | `make help` | List available commands |
 
 `make clean` preserves `.venv`, `.env`, financial data, vector indexes, the SQLite
-HTTP cache, and `work/`. It does not uninstall dependencies or erase acquired data.
+HTTP cache, `.workspace/`, `node_modules/`, and `work/`. It does not uninstall
+dependencies or erase acquired or uploaded data.
 
 Cache tests use a local HTTP server and real SQLite/curl requests to check cache
 persistence, expiry, query separation, and bypass behavior without accessing Yahoo.
@@ -217,14 +352,18 @@ real REPL processes and check timeouts, output exhaustion, permissions, isolatio
 and error capture. The opt-in live pipeline test downloads actual Yahoo Finance
 data and uses only scripted LLM responses. Live external-service tests are kept
 out of default CI. CI uses the same locked `uv` and Make commands for Python 3.12
-Linux/macOS checks and Linux Docker tests.
+Linux/macOS checks and Linux Docker tests, plus the frontend’s locked npm checks
+and production build. API tests inject controlled services/model responses; they
+do not require a real Gemini key or replace production market data.
 
-`pyproject.toml` is the sole dependency manifest: application dependencies live in
+`pyproject.toml` is the sole Python dependency manifest: application dependencies live in
 `project.dependencies`, development tools in the `dev` dependency group, and the
 minimal REPL dependencies in the `sandbox` group. `uv.lock` records the resolved
 versions for all groups. The Docker build installs only the sandbox group with
 `uv sync --locked --only-group sandbox`, keeping host-only services out of the
-worker image. Edit `pyproject.toml`, run `uv lock`, and commit both files when
+worker image. The API `Dockerfile` installs the locked runtime without development
+tools. `frontend/package.json` and `frontend/package-lock.json` independently
+manage JavaScript dependencies for Vercel. Edit `pyproject.toml`, run `uv lock`, and commit both files when
 changing dependencies; routine installation and CI use `--locked` to reject an
 out-of-date lockfile. No requirements export is needed.
 
@@ -235,10 +374,17 @@ Set `USE_DOCKER_SANDBOX` (`True` by default), `QUANT_RAG_MAX_ATTEMPTS` (1–10, 
 `QUANT_RAG_SANDBOX_IMAGE` in `.env`. The model has a 60-second request timeout and
 two transport retries. A bounded repair loop cannot fix unavailable infrastructure.
 
+Set `QUANT_RAG_DATA_DIR` and `QUANT_RAG_INDEX_DIR` to override `data/` and
+`vector_store/`; absolute paths are supported and relative paths resolve from the
+project root. Web startup never downloads financial data. Publish a complete,
+matching Yahoo data/index snapshot or upload a financial file before analysis.
+`QUANT_RAG_WORKSPACE_DIR` controls the writable upload store, while
+`API_UPLOADS_ENABLED=false` disables new uploads.
+
 If ingestion fails, check Yahoo access and rate limits; no stale or fabricated
 fallback data is substituted. Restricted networks must permit yfinance's Yahoo
 Finance query and consent endpoints. Gemini requests additionally require Google
-API access, only for `ask`. Never disable TLS certificate verification. Corporate
+API access for live CLI/API analyses. Never disable TLS certificate verification. Corporate
 or cloud build proxies may require their CA bundle mounted as a BuildKit secret;
 keep that session certificate out of repository files and image layers.
 
