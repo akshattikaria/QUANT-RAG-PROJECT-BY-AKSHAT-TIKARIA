@@ -10,6 +10,7 @@
 !data_ingestion.py
 !main.py
 !retriever.py
+!reviewer.py
 !sandbox.py
 !sandbox_worker.py
 !yfinance_cache.py

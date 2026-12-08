@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import { POST } from "../app/api/analyze/route";
@@ -20,6 +21,13 @@ const analysis = {
   attempts: 1,
   code: "print('test protocol only')",
   sources: [{ file: "fixture.parquet", ticker: "TEST", kind: "prices" }],
+  reviews: [{
+    attempt: 1,
+    code_sha256: createHash("sha256").update("print('test protocol only')").digest("hex"),
+    decision: "approved",
+    critique: "No quantitative flaw identified in the scripted test candidate.",
+    findings: [],
+  }],
 };
 
 function configure(t: TestContext): void {
@@ -150,6 +158,51 @@ test("upstream error messages are sanitized and valid request correlation surviv
     const payload = await response.text();
     assert.equal(payload.includes(token), false);
     assert.equal(payload.includes("raw generated code"), false);
+  }
+});
+
+test("analysis failures retain only bounded reviewer critiques and sanitized errors", async (t) => {
+  configure(t);
+  const reviews = [{
+    ...analysis.reviews[0],
+    decision: "revision_required",
+    critique: "The signal uses future observations.",
+    findings: [{ category: "lookahead_bias", message: "Shift positions to the next trading period." }],
+  }];
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    error: { message: `Private exception ${token}`, traceback: "Do not disclose." },
+    reviews: reviews.map((review) => ({ ...review, private_details: token,
+      findings: review.findings.map((finding) => ({ ...finding, hidden: token })),
+    })),
+    internal_state: token,
+  }, { status: 422, headers: { "X-Request-ID": analysis.request_id } }));
+  const response = await POST(browserRequest());
+  assert.equal(response.status, 422);
+  const payload = await response.json();
+  assert.deepEqual(payload.reviews, reviews);
+  assert.equal(payload.error.code, "analysis_failed");
+  assert.equal(payload.error.request_id, analysis.request_id);
+  assert.equal(JSON.stringify(payload).includes(token), false);
+  assert.equal(JSON.stringify(payload).includes("Do not disclose."), false);
+});
+
+test("malformed failure reviews and review-to-code mismatches cannot reach the browser", async (t) => {
+  configure(t);
+  const responses = [
+    () => Response.json({ ...analysis, code: "print('unreviewed replacement')" }),
+    () => Response.json({ ...analysis, reviews: [] }),
+    () => Response.json({ reviews: [{ ...analysis.reviews[0], critique: "x".repeat(2001) }] }, { status: 422 }),
+    () => Response.json({ reviews: [{ ...analysis.reviews[0], decision: "revision_required" }] }, { status: 422 }),
+    () => Response.json({ reviews: "approved" }, { status: 422 }),
+    () => new Response("<html>Private backend detail</html>", { status: 422, headers: { "Content-Type": "text/html" } }),
+    () => new Response('{"reviews":' + '"' + "x".repeat(2 * 1024 * 1024) + '"}', { status: 422, headers: { "Content-Type": "application/json" } }),
+  ];
+  let index = 0;
+  t.mock.method(globalThis, "fetch", async () => responses[index++]());
+  for (let count = 0; count < responses.length; count++) {
+    const response = await POST(browserRequest());
+    assert.equal(response.status, 502);
+    assert.equal((await response.text()).includes("Private backend detail"), false);
   }
 });
 

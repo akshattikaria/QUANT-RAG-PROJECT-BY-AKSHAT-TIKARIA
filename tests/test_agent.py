@@ -18,6 +18,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage
 
 from agent import AgentError, QuantAgent
+from reviewer import ReviewerAgent, ReviewRecord
 
 
 @dataclass
@@ -42,6 +43,37 @@ class ScriptedModel:
         if isinstance(response, Exception):
             raise response
         return response
+
+
+def approving_reviewer() -> ReviewerAgent:
+    """Explicit protocol-test approval; never used by production analysis."""
+    response = json.dumps(
+        {"approved": True, "critique": "Scripted protocol-test approval.", "findings": []}
+    )
+    return ReviewerAgent(ScriptedModel([response] * 10))
+
+
+def rejected_review(category: str = "lookahead_bias") -> str:
+    """Return an explicit scripted quantitative critique for the revision path."""
+    return json.dumps(
+        {
+            "approved": False,
+            "critique": "The candidate uses observations unavailable at the decision date.",
+            "findings": [
+                {
+                    "category": category,
+                    "message": (
+                        "Use a trailing window and lag positions before multiplying returns."
+                    ),
+                }
+            ],
+        }
+    )
+
+
+def approved_review() -> str:
+    """Represent a review with no identified quantitative flaw in protocol tests."""
+    return json.dumps({"approved": True, "critique": "No logic flaw identified.", "findings": []})
 
 
 class StubRetriever:
@@ -107,7 +139,9 @@ def test_success_preserves_executed_value_without_final_llm_rewrite() -> None:
     model = ScriptedModel([AIMessage(content="print('computed JSON')")])
     sandbox = ScriptedSandbox([StubExecution(True, valid_output())])
     retriever = StubRetriever()
-    result = QuantAgent(model, retriever, sandbox).answer("AAPL moving average")
+    result = QuantAgent(model, retriever, sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL moving average"
+    )
 
     assert result.value == 123.456789
     assert result.attempts == 1
@@ -130,7 +164,9 @@ def test_python_error_is_given_to_model_and_corrected(error: str) -> None:
     sandbox = ScriptedSandbox(
         [StubExecution(False, error=error), StubExecution(True, valid_output())]
     )
-    result = QuantAgent(model, StubRetriever(), sandbox).answer("AAPL average")
+    result = QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL average"
+    )
 
     assert result.attempts == 2
     assert result.code == "corrected program"
@@ -148,7 +184,9 @@ def test_generated_error_is_repair_context_but_never_logged(
     sandbox = ScriptedSandbox(
         [StubExecution(False, error=f"ValueError: {sentinel}"), StubExecution(True, valid_output())]
     )
-    result = QuantAgent(model, StubRetriever(), sandbox).answer("AAPL average")
+    result = QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL average"
+    )
     assert result.attempts == 2
     assert sentinel in model.calls[1][-1].content
     assert sentinel not in caplog.text
@@ -180,7 +218,9 @@ def test_invalid_numeric_output_triggers_repair(invalid: str) -> None:
             StubExecution(True, valid_output({"a": [1.0, 2]})),
         ]
     )
-    result = QuantAgent(model, StubRetriever(), sandbox).answer("AAPL analysis")
+    result = QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL analysis"
+    )
 
     assert result.attempts == 2
     assert result.value == {"a": [1.0, 2]}
@@ -190,7 +230,9 @@ def test_exhausted_repairs_never_return_partial_or_model_answer() -> None:
     model = ScriptedModel(["first", "second"])
     sandbox = ScriptedSandbox([StubExecution(False, error="KeyError: x")] * 2)
     with pytest.raises(AgentError, match="failed after 2 attempts: KeyError"):
-        QuantAgent(model, StubRetriever(), sandbox, max_attempts=2).answer("AAPL")
+        QuantAgent(
+            model, StubRetriever(), sandbox, max_attempts=2, reviewer=approving_reviewer()
+        ).answer("AAPL")
     assert len(model.calls) == len(sandbox.calls) == 2
 
 
@@ -198,7 +240,9 @@ def test_no_context_does_not_call_model_or_sandbox() -> None:
     model = ScriptedModel([])
     sandbox = ScriptedSandbox([])
     with pytest.raises(AgentError, match="No financial data context"):
-        QuantAgent(model, StubRetriever([]), sandbox).answer("unknown ticker")
+        QuantAgent(model, StubRetriever([]), sandbox, reviewer=approving_reviewer()).answer(
+            "unknown ticker"
+        )
     assert model.calls == sandbox.calls == []
 
 
@@ -207,14 +251,18 @@ def test_gemini_text_blocks_and_single_code_fence() -> None:
         [AIMessage(content=[{"type": "text", "text": "```python\nprint('json')\n```"}])]
     )
     sandbox = ScriptedSandbox([StubExecution(True, valid_output())])
-    result = QuantAgent(model, StubRetriever(), sandbox).answer("AAPL")
+    result = QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL"
+    )
     assert result.code == "print('json')"
 
 
 def test_empty_model_content_is_repaired_without_execution() -> None:
     model = ScriptedModel(["", "complete program"])
     sandbox = ScriptedSandbox([StubExecution(True, valid_output())])
-    result = QuantAgent(model, StubRetriever(), sandbox).answer("AAPL")
+    result = QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL"
+    )
     assert result.attempts == 2
     assert len(sandbox.calls) == 1
 
@@ -225,7 +273,7 @@ def test_llm_transport_failure_is_not_treated_as_python_error() -> None:
     with pytest.raises(
         AgentError, match=r"Language model request failed \(RuntimeError\)"
     ) as raised:
-        QuantAgent(model, StubRetriever(), sandbox).answer("AAPL")
+        QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer("AAPL")
     assert "sensitive" not in str(raised.value)
     assert sandbox.calls == []
 
@@ -233,13 +281,21 @@ def test_llm_transport_failure_is_not_treated_as_python_error() -> None:
 @pytest.mark.parametrize("attempts", [0, 11, True, 1.5])
 def test_invalid_retry_limits_rejected(attempts: Any) -> None:
     with pytest.raises(ValueError, match="max_attempts"):
-        QuantAgent(ScriptedModel([]), StubRetriever(), ScriptedSandbox([]), attempts)
+        QuantAgent(
+            ScriptedModel([]),
+            StubRetriever(),
+            ScriptedSandbox([]),
+            attempts,
+            reviewer=approving_reviewer(),
+        )
 
 
 @pytest.mark.parametrize("query", ["", " ", "x" * 8_001])
 def test_invalid_queries_rejected(query: str) -> None:
     with pytest.raises(ValueError, match="query"):
-        QuantAgent(ScriptedModel([]), StubRetriever(), ScriptedSandbox([])).answer(query)
+        QuantAgent(
+            ScriptedModel([]), StubRetriever(), ScriptedSandbox([]), reviewer=approving_reviewer()
+        ).answer(query)
 
 
 @pytest.mark.parametrize("checksum", [None, "invalid", "a" * 63, "g" * 64])
@@ -249,7 +305,7 @@ def test_source_checksum_required_before_model_generation(checksum: Any) -> None
     model = ScriptedModel([])
     sandbox = ScriptedSandbox([])
     with pytest.raises(AgentError, match="SHA-256"):
-        QuantAgent(model, retriever, sandbox).answer("AAPL")
+        QuantAgent(model, retriever, sandbox, reviewer=approving_reviewer()).answer("AAPL")
     assert model.calls == sandbox.calls == []
 
 
@@ -269,7 +325,9 @@ def test_fundamental_as_of_must_equal_snapshot_day() -> None:
         ]
     )
     model = ScriptedModel(["wrong date", "snapshot date"])
-    result = QuantAgent(model, retriever, sandbox).answer("AAPL market capitalization")
+    result = QuantAgent(model, retriever, sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL market capitalization"
+    )
     assert result.attempts == 2
     assert result.as_of == "2026-01-02"
     assert "date coverage" in model.calls[1][-1].content
@@ -296,7 +354,9 @@ def test_custom_dataset_uses_coverage_or_its_own_upload_date(has_dates: bool) ->
             StubExecution(True, valid_output()),
         ]
     )
-    result = QuantAgent(model, retriever, sandbox).answer("Total in uploaded budget.csv")
+    result = QuantAgent(model, retriever, sandbox, reviewer=approving_reviewer()).answer(
+        "Total in uploaded budget.csv"
+    )
     assert result.attempts == 2
     assert result.as_of == "2026-01-02"
     assert "uploaded snapshot" in model.calls[0][0].content
@@ -350,13 +410,164 @@ print(json.dumps({"answer": "Synthetic fixture mean", "value": value,
                   "unit": "USD", "as_of": frame["Date"].max().strftime("%Y-%m-%d")},
                  allow_nan=False))
 """
-    model = ScriptedModel([script.replace('frame["Adj Close"]', 'frame["missing"]'), script])
+    logical_error = script.replace('frame["Adj Close"].mean()', 'frame["Adj Close"].head(2).mean()')
+    model = ScriptedModel(
+        [logical_error, script.replace('frame["Adj Close"]', 'frame["missing"]'), script]
+    )
+    reviewer_model = ScriptedModel(
+        [rejected_review("rolling_window"), approved_review(), approved_review()]
+    )
     backend = execution.SubprocessSandbox(tmp_path, timeout_seconds=20)
-    result = QuantAgent(model, retriever, backend).answer("Calculate TEST fixture mean")
+    result = QuantAgent(model, retriever, backend, reviewer=ReviewerAgent(reviewer_model)).answer(
+        "Calculate TEST fixture mean"
+    )
 
     assert result.value == pytest.approx(3.0)
-    assert result.attempts == 2
+    assert result.attempts == 3
     assert result.as_of == "2000-01-03"
     assert result.sources[0]["sha256"] == checksum
-    assert "KeyError" in model.calls[1][-1].content
+    assert "REVIEWER_CRITIQUE" in model.calls[1][-1].content
+    assert "KeyError" in model.calls[2][-1].content
+    assert [review.decision for review in result.reviews] == [
+        "revision_required",
+        "approved",
+        "approved",
+    ]
+    assert len(reviewer_model.calls) == 3
     assert hashlib.sha256(source.read_bytes()).hexdigest() == checksum
+
+
+@pytest.mark.parametrize("category", ["lookahead_bias", "rolling_window", "data_leakage"])
+def test_quantitative_critique_rewrites_before_any_execution(category: str) -> None:
+    """A rejection changes the author conversation but never reaches the REPL."""
+    writer = ScriptedModel(["biased program", "corrected program"])
+    reviewer_model = ScriptedModel([rejected_review(category), approved_review()])
+    sandbox = ScriptedSandbox([StubExecution(True, valid_output())])
+    result = QuantAgent(
+        writer,
+        StubRetriever(),
+        sandbox,
+        reviewer=ReviewerAgent(reviewer_model),
+    ).answer("Calculate a trailing AAPL strategy return")
+
+    assert result.attempts == 2
+    assert [call[0] for call in sandbox.calls] == ["corrected program"]
+    assert [record.decision for record in result.reviews] == ["revision_required", "approved"]
+    assert category in writer.calls[1][-1].content
+    assert "not executed" in writer.calls[1][-1].content
+    assert "lag positions" in writer.calls[1][-1].content
+    assert result.reviews[0].code_sha256 == hashlib.sha256(b"biased program").hexdigest()
+    assert result.reviews[1].code_sha256 == hashlib.sha256(result.code.encode()).hexdigest()
+    assert result.reviews[0].attempt == 1
+    assert result.reviews[1].attempt == 2
+    for candidate, call in zip(
+        ["biased program", "corrected program"], reviewer_model.calls, strict=True
+    ):
+        assert len(call) == 2  # No author claims, runtime diagnostics, or previous review history.
+        payload = json.loads(call[1].content)
+        assert payload["python_code"] == candidate
+        assert payload["question"] == result.query
+        assert payload["RETRIEVED_DATA_CONTEXT"][0]["metadata"]["file"] == "AAPL_prices.parquet"
+
+
+def test_all_reviews_rejected_exhaust_budget_without_execution() -> None:
+    writer = ScriptedModel(["first bias", "second bias"])
+    model = ScriptedModel([rejected_review(), rejected_review()])
+    sandbox = ScriptedSandbox([])
+    with pytest.raises(AgentError, match="failed after 2 attempts") as raised:
+        QuantAgent(writer, StubRetriever(), sandbox, 2, reviewer=ReviewerAgent(model)).answer(
+            "AAPL strategy return"
+        )
+    assert sandbox.calls == []
+    assert len(writer.calls) == len(model.calls) == 2
+    assert [review.decision for review in raised.value.reviews] == [
+        "revision_required",
+        "revision_required",
+    ]
+
+
+@pytest.mark.parametrize("response", [RuntimeError("private-provider-sentinel"), "not JSON"])
+def test_review_failure_never_executes_or_rewrites_blindly(
+    response: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    writer = ScriptedModel(["candidate program"])
+    model = ScriptedModel([response])
+    sandbox = ScriptedSandbox([])
+    with pytest.raises(AgentError, match="review could not be completed") as raised:
+        QuantAgent(writer, StubRetriever(), sandbox, reviewer=ReviewerAgent(model)).answer("AAPL")
+    assert sandbox.calls == []
+    assert len(writer.calls) == len(model.calls) == 1
+    assert raised.value.reviews[0].decision == "error"
+    assert "private-provider-sentinel" not in str(raised.value)
+    assert "private-provider-sentinel" not in caplog.text
+
+
+def test_runtime_repair_must_pass_a_fresh_review() -> None:
+    writer = ScriptedModel(["first program", "biased repair", "correct repair"])
+    model = ScriptedModel([approved_review(), rejected_review(), approved_review()])
+    sandbox = ScriptedSandbox(
+        [StubExecution(False, error="KeyError: x"), StubExecution(True, valid_output())]
+    )
+    result = QuantAgent(writer, StubRetriever(), sandbox, reviewer=ReviewerAgent(model)).answer(
+        "AAPL"
+    )
+    assert result.attempts == 3
+    assert [call[0] for call in sandbox.calls] == ["first program", "correct repair"]
+    assert [review.attempt for review in result.reviews] == [1, 2, 3]
+    assert "KeyError: x" in writer.calls[1][-1].content
+    assert "REVIEWER_CRITIQUE" in writer.calls[2][-1].content
+
+
+def test_writer_failure_preserves_previous_review_audit() -> None:
+    writer = ScriptedModel(["biased program", RuntimeError("sensitive writer failure")])
+    model = ScriptedModel([rejected_review()])
+    sandbox = ScriptedSandbox([])
+    with pytest.raises(AgentError, match="Language model request failed") as raised:
+        QuantAgent(writer, StubRetriever(), sandbox, reviewer=ReviewerAgent(model)).answer("AAPL")
+    assert len(raised.value.reviews) == 1
+    assert raised.value.reviews[0].decision == "revision_required"
+    assert sandbox.calls == []
+
+
+@pytest.mark.parametrize("override", [{"attempt": 2}, {"code_sha256": "b" * 64}])
+def test_mismatched_review_cannot_authorize_a_different_candidate(
+    override: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reviewer = approving_reviewer()
+    record = ReviewRecord(
+        **{
+            "attempt": 1,
+            "code_sha256": hashlib.sha256(b"candidate").hexdigest(),
+            "decision": "approved",
+            "critique": "Approved other candidate.",
+            "findings": (),
+            **override,
+        }
+    )
+    monkeypatch.setattr(reviewer, "review", lambda *args, **kwargs: record)
+    sandbox = ScriptedSandbox([])
+    with pytest.raises(AgentError) as raised:
+        QuantAgent(
+            ScriptedModel(["candidate"]), StubRetriever(), sandbox, reviewer=reviewer
+        ).answer("AAPL")
+    assert sandbox.calls == []
+    assert raised.value.reviews[0].attempt == 1
+    assert raised.value.reviews[0].code_sha256 == hashlib.sha256(b"candidate").hexdigest()
+    assert raised.value.reviews[0].decision == "error"
+
+
+def test_sandbox_infrastructure_failure_preserves_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = ScriptedSandbox([])
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("private executor failure")
+
+    monkeypatch.setattr(sandbox, "execute", fail)
+    with pytest.raises(AgentError, match="Sandbox infrastructure failed") as raised:
+        QuantAgent(
+            ScriptedModel(["candidate"]), StubRetriever(), sandbox, reviewer=approving_reviewer()
+        ).answer("AAPL")
+    assert raised.value.reviews[0].decision == "approved"
+    assert "private executor" not in str(raised.value)

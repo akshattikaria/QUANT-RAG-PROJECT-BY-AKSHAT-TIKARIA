@@ -1,5 +1,42 @@
 # Validation record
 
+## Independent quantitative reviewer
+
+Every generated candidate now passes through a distinct Reviewer Agent before
+REPL execution. Rejections return bounded quantitative critiques to the writer;
+review failures stop execution. Successful answers and failed analyses retain
+attempt-by-attempt review records tied to the exact program SHA-256.
+
+Completed locally on Python 3.12.14, uv 0.13.9, and Node.js 24.22.3:
+
+- `make check` passed Ruff lint/format and Mypy for 13 application files.
+  `make test` passed **358 tests**; `uv lock --check` passed.
+- Reviewer protocol tests cover all finding categories, fresh role/context,
+  malformed or contradictory decisions, duplicate fields, non-finite values,
+  size bounds, and sanitized provider failures. Agent tests verify rejection
+  before execution, bounded rewrite attempts, exact-code approval, approval again
+  after runtime repair, and failure audits. API tests validate success/failure
+  audit schemas and use real Parquet/FAISS/subprocess flows with scripted models.
+- All **38 frontend tests**, ESLint, TypeScript checks, and the production Next.js
+  build passed. Tests cover bounded audit contracts, code-hash mismatch rejection,
+  safe error-audit forwarding, collapsed panels, and HTML escaping of critiques.
+- Headless Chromium exercised the compiled frontend and actual FastAPI service
+  against an uploaded three-row synthetic CSV. The scripted reviewer rejected an
+  incorrect two-row window, the writer revised it, and the approved script alone
+  ran in a real REPL subprocess, returning **600**. The execution trace contained
+  exactly the SHA-256 of the final approved script.
+- The same browser flow rejected all three candidates using future values and
+  displayed their lookahead-bias critiques without another execution. A simulated
+  reviewer outage likewise produced a visible error audit and no execution, with
+  no raw provider diagnostic exposed. Code and review panels were initially
+  collapsed; expanded mobile screenshots were inspected with no horizontal
+  overflow or browser runtime errors.
+
+These checks verify the review protocol and orchestration using scripted model
+responses; they do not benchmark a live Gemini reviewer's financial judgments.
+No real Gemini calls were made, and live Yahoo validation remains waived. AI
+review is an additional assessment, not a proof of numerical correctness.
+
 ## API, search interface, and custom uploads
 
 The current migration adds an authenticated asynchronous FastAPI service and an

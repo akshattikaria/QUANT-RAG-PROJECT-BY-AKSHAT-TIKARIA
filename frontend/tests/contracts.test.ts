@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { numericRows, parseAnalysisResult, parseDatasets } from "../lib/contracts";
+import { numericRows, parseAnalysisResult, parseDatasets, parseFailureReviews, parseReviews } from "../lib/contracts";
+
+const approval = {
+  attempt: 2,
+  code_sha256: createHash("sha256").update("print(2)").digest("hex"),
+  decision: "approved",
+  critique: "The proposed trailing calculation has no identified quantitative flaws.",
+  findings: [],
+};
+const revision = {
+  ...approval,
+  attempt: 1,
+  decision: "revision_required",
+  critique: "The window includes an observation unavailable at the decision date.",
+  findings: [{ category: "lookahead_bias", message: "Use only observations available before the trade." }],
+};
 
 const fixture = {
   request_id: "synthetic-test-request",
@@ -12,6 +28,7 @@ const fixture = {
   attempts: 2,
   code: "print(2)",
   sources: [{ file: "fixture.parquet", ticker: "TEST" }],
+  reviews: [revision, approval],
 };
 
 test("accepts scalar and nested numeric results while omitting unknown fields", () => {
@@ -42,4 +59,44 @@ test("dataset responses preserve an honest empty state and strict types", () => 
   assert.equal(parseDatasets({ datasets: [dataset], ready: true }).datasets[0].rows, 2);
   assert.throws(() => parseDatasets({ datasets: [{ ...dataset, rows: "2" }], ready: true }), /Invalid dataset/);
   assert.throws(() => parseDatasets({ datasets: [{ ...dataset, kind: "invented" }], ready: true }), /Invalid dataset/);
+});
+
+test("review audits preserve ordered critiques and discard unknown fields", () => {
+  const output = parseAnalysisResult({ ...fixture, reviews: [
+    { ...revision, private_state: "discard", findings: [{ ...revision.findings[0], private_state: "discard" }] },
+    approval,
+  ] });
+  assert.deepEqual(output.reviews, [revision, approval]);
+  assert.deepEqual(parseFailureReviews({ reviews: [revision] }), [revision]);
+  assert.deepEqual(parseFailureReviews({ error: { code: "unavailable" } }), []);
+});
+
+test("successful results require a final approval for the successful candidate", () => {
+  for (const reviews of [undefined, [], [revision], [approval, revision],
+    [{ ...approval, attempt: 1 }], [{ ...approval, decision: "error" }],
+    [{ ...approval, attempt: 1, decision: "error" }, approval],
+  ]) {
+    assert.throws(() => parseAnalysisResult({ ...fixture, reviews }), /Invalid analysis/);
+  }
+});
+
+test("review contracts reject malformed, contradictory and unbounded records", () => {
+  const malformed = [
+    { attempt: 0 }, { attempt: 11 }, { attempt: "2" }, { attempt: 1.5 },
+    { code_sha256: "bad" }, { code_sha256: "A".repeat(64) },
+    { decision: "invented" }, { decision: ["approved"] },
+    { critique: " " }, { critique: "x".repeat(2001) },
+    { findings: revision.findings }, { decision: "revision_required" },
+    { decision: "revision_required", findings: [{ category: "invented", message: "Wrong." }] },
+    { decision: "revision_required", findings: [{ category: ["other"], message: "Wrong." }] },
+    { decision: "revision_required", findings: [{ category: "other", message: "x".repeat(1501) }] },
+    { decision: "revision_required", findings: Array.from({ length: 9 }, () => revision.findings[0]) },
+  ];
+  for (const change of malformed) {
+    assert.throws(() => parseReviews([{ ...approval, ...change }]), /Invalid reviewer/);
+  }
+  assert.throws(() => parseReviews([approval, approval]), /Invalid reviewer/);
+  assert.throws(() => parseReviews([approval], 1), /Invalid reviewer/);
+  assert.throws(() => parseReviews(Array.from({ length: 11 }, (_, index) => ({ ...approval, attempt: index + 1 }))), /Invalid reviewer/);
+  assert.throws(() => parseFailureReviews({ reviews: "approved" }), /Invalid reviewer/);
 });

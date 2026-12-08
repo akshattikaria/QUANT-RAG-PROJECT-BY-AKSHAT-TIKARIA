@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { formatNumber, numericRows, type AnalysisResult } from "@/lib/contracts";
 import { Icon } from "./icon";
+import { ReviewPanel } from "./review-panel";
 
 function download(result: AnalysisResult) {
   const blob = new Blob([JSON.stringify(result, null, 2)], { type: "application/json" });
@@ -38,6 +39,7 @@ export function ResultPanel({ result }: { result: AnalysisResult }) {
         <pre className="code-block" tabIndex={0}><code>{result.code}</code></pre>
         <p className="detail-note">This is the successful calculation returned by the service. Displayed as text; never run in your browser.</p>
       </details>
+      <ReviewPanel reviews={result.reviews}/>
       <details className="source-details"><summary><span><Icon name="database" size={16}/>Sources & details<span className="count-badge">{result.sources.length}</span></span><Icon name="chevron" size={16}/></summary>
         <p className="detail-note">These source descriptions were supplied to the calculation. A listed file may not have contributed to the final result.</p>
         <div className="source-grid">{result.sources.map((source, index) => <article className="source-card" key={String(source.file ?? "source") + index}><strong>{String(source.display_name ?? source.ticker ?? "Source")}</strong><span className="source-kind">{source.kind === "custom" ? "Uploaded file" : String(source.kind ?? "Dataset")}</span>

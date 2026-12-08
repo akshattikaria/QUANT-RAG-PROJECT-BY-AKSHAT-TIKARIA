@@ -36,7 +36,7 @@ test:
 check:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
-	$(UV) run --locked mypy api.py api_config.py agent.py config.py data_ingestion.py main.py retriever.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py
+	$(UV) run --locked mypy api.py api_config.py agent.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py
 
 api:
 	$(UV) run --locked uvicorn api:app --host 0.0.0.0 --port 9000 --no-access-log

@@ -1,8 +1,8 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
-import { parseAnalysisResult, parseDatasets, parseUploadResult } from "@/lib/contracts";
+import { parseAnalysisResult, parseDatasets, parseFailureReviews, parseUploadResult, type ReviewRecord } from "@/lib/contracts";
 import { authorizeWorkspace, BodyLimitError, readBoundedJson } from "@/lib/server/security";
 
 const RESPONSE_LIMIT = 2 * 1024 * 1024;
@@ -10,6 +10,7 @@ const REQUEST_TIMEOUT_MS = 250_000;
 
 type GatewayError = {
   error: { code: string; message: string; request_id: string };
+  reviews?: ReviewRecord[];
 };
 
 /** Never return environment variables, upstream exception text, or auth headers. */
@@ -18,12 +19,13 @@ export function errorResponse(
   message: string,
   status: number,
   requestId?: string | null,
+  reviews?: ReviewRecord[],
 ): Response {
   const correlation = requestId && /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.test(requestId)
     ? requestId
     : randomUUID();
   return Response.json(
-    { error: { code, message, request_id: correlation } } satisfies GatewayError,
+    { error: { code, message, request_id: correlation }, ...(reviews === undefined ? {} : { reviews }) } satisfies GatewayError,
     { status, headers: { "Cache-Control": "no-store", "X-Request-ID": correlation } },
   );
 }
@@ -64,7 +66,7 @@ function settings(): { base: URL; token: string } | null {
   }
 }
 
-function upstreamFailure(status: number, requestId: string | null, upload: boolean): Response {
+function upstreamFailure(status: number, requestId: string | null, upload: boolean, reviews?: ReviewRecord[]): Response {
   if (upload && status === 413) {
     return errorResponse("upload_limit", "The file exceeds an upload or workspace storage limit. Try a smaller file or contact the workspace owner.", 413, requestId);
   }
@@ -89,6 +91,7 @@ function upstreamFailure(status: number, requestId: string | null, upload: boole
         : "The analysis could not produce a valid result. Refine the question or check the available datasets.",
       422,
       requestId,
+      reviews,
     );
   }
   if (status === 504) {
@@ -150,6 +153,19 @@ export async function forwardRequest(
       signal,
     });
     if (!response.ok) {
+      if (operation === "analyze" && response.status === 422) {
+        const contentType = response.headers.get("content-type") ?? "";
+        if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+          await response.body?.cancel();
+          return errorResponse("invalid_response", "The analysis service returned an invalid response.", 502);
+        }
+        const value = await readBoundedJson(response, RESPONSE_LIMIT);
+        try {
+          return upstreamFailure(422, response.headers.get("x-request-id"), false, parseFailureReviews(value));
+        } catch {
+          return errorResponse("invalid_response", "The analysis service returned an invalid review history.", 502);
+        }
+      }
       await response.body?.cancel();
       return upstreamFailure(response.status, response.headers.get("x-request-id"), operation === "uploads");
     }
@@ -161,6 +177,9 @@ export async function forwardRequest(
     const value = await readBoundedJson(response, RESPONSE_LIMIT);
     try {
       const parsed = operation === "analyze" ? parseAnalysisResult(value) : operation === "uploads" ? parseUploadResult(value) : parseDatasets(value);
+      if ("reviews" in parsed && parsed.reviews.at(-1)?.code_sha256 !== createHash("sha256").update(parsed.code).digest("hex")) {
+        return errorResponse("invalid_response", "The analysis service returned an inconsistent code review.", 502);
+      }
       return Response.json(parsed, {
         status: operation === "uploads" ? 201 : 200,
         headers: { "Cache-Control": "no-store" },

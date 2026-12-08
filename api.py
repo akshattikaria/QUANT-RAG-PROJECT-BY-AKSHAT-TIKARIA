@@ -8,6 +8,7 @@ finishes; admitting new work never creates an unbounded background queue.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import secrets
@@ -16,7 +17,8 @@ import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal, Protocol
+from dataclasses import asdict
+from typing import Annotated, Any, Literal, Protocol, Self
 from uuid import uuid4
 
 import anyio
@@ -25,16 +27,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent import AgentError, AnalysisResult, QuantAgent
 from api_config import APISettings
-from config import Settings, create_llm
+from config import Settings, create_llm, create_reviewer_llm
 from main import create_sandbox
 from retriever import RetrievalError, SchemaRetriever
+from reviewer import ReviewerAgent, ReviewRecord
 from uploads import MAX_UPLOAD_BYTES, UploadBusy, UploadError, UploadLimitError, UploadStore
 
 LOGGER = logging.getLogger(__name__)
@@ -49,6 +52,51 @@ class QueryRequest(BaseModel):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 
+class ReviewFindingResponse(BaseModel):
+    """One bounded quantitative issue identified by the independent reviewer."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    category: Literal["lookahead_bias", "rolling_window", "data_leakage", "other"]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+
+
+class ReviewResponse(BaseModel):
+    """A review decision tied to one exact generated program, before execution."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    attempt: Annotated[int, Field(ge=1, le=10)]
+    code_sha256: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    decision: Literal["approved", "revision_required", "error"]
+    critique: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+    findings: Annotated[list[ReviewFindingResponse], Field(max_length=8)]
+
+    @model_validator(mode="after")
+    def consistent_decision(self) -> Self:
+        """Never describe unresolved findings as an approved calculation."""
+        if (self.decision == "revision_required") != bool(self.findings):
+            raise ValueError("Review findings must agree with the review decision")
+        return self
+
+
+def _review_payload(records: tuple[ReviewRecord, ...]) -> list[dict[str, Any]]:
+    """Validate and allowlist audit data before exposing an agent result or failure."""
+    if len(records) > 10:
+        raise ValueError("Review audit exceeds the attempt limit")
+    reviews: list[dict[str, Any]] = []
+    previous_attempt = 0
+    for record in records:
+        payload = asdict(record)
+        payload["findings"] = list(payload["findings"])
+        validated = ReviewResponse.model_validate(payload)
+        if validated.attempt <= previous_attempt:
+            raise ValueError("Review audit attempts must be strictly increasing")
+        previous_attempt = validated.attempt
+        reviews.append(validated.model_dump())
+    return reviews
+
+
 class QueryResponse(BaseModel):
     """Executed numerical result, complete program, and verified source provenance."""
 
@@ -59,9 +107,40 @@ class QueryResponse(BaseModel):
     value: NumericValue
     unit: str
     as_of: str
-    attempts: int
+    attempts: Annotated[int, Field(ge=1, le=10)]
     code: str
     sources: list[dict[str, Any]]
+    reviews: Annotated[list[ReviewResponse], Field(min_length=1, max_length=10)]
+
+    @model_validator(mode="after")
+    def reviewed_program(self) -> Self:
+        """Bind a successful result to approval of its final, exact source code."""
+        attempts = [review.attempt for review in self.reviews]
+        final = self.reviews[-1]
+        if (
+            attempts != sorted(set(attempts))
+            or final.attempt != self.attempts
+            or final.decision != "approved"
+            or any(review.decision == "error" for review in self.reviews)
+            or final.code_sha256 != hashlib.sha256(self.code.encode("utf-8")).hexdigest()
+        ):
+            raise ValueError("A successful result requires approval of its final program")
+        return self
+
+
+class ErrorDetail(BaseModel):
+    """Sanitized error information shared with the authenticated client."""
+
+    code: str
+    message: str
+    request_id: str
+
+
+class AnalysisErrorResponse(BaseModel):
+    """Failed analyses may retain reviews even when no numerical answer was produced."""
+
+    error: ErrorDetail
+    reviews: Annotated[list[ReviewResponse], Field(max_length=10)] | None = None
 
 
 class Dataset(BaseModel):
@@ -243,28 +322,47 @@ class AgentService:
         self._check_execution(settings)
         retriever = self._retriever(settings)
         return QuantAgent(
-            create_llm(settings), retriever, create_sandbox(settings), settings.max_attempts
+            create_llm(settings),
+            retriever,
+            create_sandbox(settings),
+            settings.max_attempts,
+            reviewer=ReviewerAgent(create_reviewer_llm(settings)),
         ).answer(query)
 
 
 class APIError(Exception):
     """An intentionally public error with a stable machine-readable code."""
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self, status: int, code: str, message: str, *, reviews: list[dict[str, Any]] | None = None
+    ) -> None:
         """Capture a public message that never interpolates arbitrary exception text."""
         self.status = status
         self.code = code
         self.message = message
+        self.reviews = reviews
 
 
-def _error_response(status: int, code: str, message: str, request_id: str) -> JSONResponse:
+def _error_response(
+    status: int,
+    code: str,
+    message: str,
+    request_id: str,
+    *,
+    reviews: list[dict[str, Any]] | None = None,
+) -> JSONResponse:
     """Produce one error envelope for middleware and route failures."""
     headers = {"WWW-Authenticate": "Bearer"} if status == 401 else {}
     if status == 429:
         headers["Retry-After"] = "5"
+    content: dict[str, Any] = {
+        "error": {"code": code, "message": message, "request_id": request_id}
+    }
+    if reviews is not None:
+        content["reviews"] = reviews
     return JSONResponse(
         status_code=status,
-        content={"error": {"code": code, "message": message, "request_id": request_id}},
+        content=content,
         headers=headers,
     )
 
@@ -472,7 +570,9 @@ def create_app(
 
     @application.exception_handler(APIError)
     async def api_error(request: Request, exc: APIError) -> JSONResponse:
-        return _error_response(exc.status, exc.code, exc.message, request.state.request_id)
+        return _error_response(
+            exc.status, exc.code, exc.message, request.state.request_id, reviews=exc.reviews
+        )
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -566,7 +666,10 @@ def create_app(
             ) from None
 
     @application.post(
-        "/v1/queries", response_model=QueryResponse, dependencies=[Depends(require_auth)]
+        "/v1/queries",
+        response_model=QueryResponse,
+        dependencies=[Depends(require_auth)],
+        responses={422: {"model": AnalysisErrorResponse}},
     )
     async def query(payload: QueryRequest, request: Request) -> QueryResponse:
         """Run generation, sandbox execution and repair without blocking the event loop."""
@@ -574,15 +677,17 @@ def create_app(
             result = await run_operation(lambda: query_service.answer(payload.query), "analysis")
         except ServiceUnavailable as exc:
             raise APIError(503, "service_unavailable", str(exc)) from None
-        except AgentError:
+        except AgentError as exc:
             raise APIError(
                 422,
                 "analysis_failed",
                 "No verified numerical result was produced. "
                 "Check the question and available dataset coverage.",
+                reviews=_review_payload(exc.reviews),
             ) from None
         response = result.to_dict()
         response["sources"] = list(result.sources)
+        response["reviews"] = _review_payload(result.reviews)
         return QueryResponse(request_id=request.state.request_id, **response)
 
     @application.post(

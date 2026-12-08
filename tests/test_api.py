@@ -8,7 +8,7 @@ import json
 import logging
 import threading
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,10 +26,42 @@ from api import AgentService, Dataset, Readiness, ServiceUnavailable, create_app
 from api_config import APISettings
 from config import Settings
 from retriever import SchemaRetriever
+from reviewer import ReviewFinding, ReviewRecord
 from uploads import MAX_UPLOAD_BYTES, UploadBusy, UploadError, UploadLimitError
 
 TOKEN = "synthetic-api-token-for-http-tests-only"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def approved_review(code: str, attempt: int = 1) -> ReviewRecord:
+    """Bind a scripted approval to the exact synthetic program used by a test."""
+    return ReviewRecord(
+        attempt=attempt,
+        code_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        decision="approved",
+        critique="The synthetic calculation uses the requested observations and window.",
+        findings=(),
+    )
+
+
+def reviewer_response(*, approved: bool = True) -> str:
+    """Model protocol fixtures test orchestration, not a model's financial expertise."""
+    return json.dumps(
+        {
+            "approved": approved,
+            "critique": "The requested mean uses all rows."
+            if approved
+            else "A one-observation rolling window is not the requested all-row mean.",
+            "findings": []
+            if approved
+            else [
+                {
+                    "category": "rolling_window",
+                    "message": "Use the mean of all available Revenue rows, not rolling(1).",
+                }
+            ],
+        }
+    )
 
 
 def fixture_result(query: str) -> AnalysisResult:
@@ -43,6 +75,7 @@ def fixture_result(query: str) -> AnalysisResult:
         attempts=2,
         code="print('synthetic protocol fixture')",
         sources=({"file": "TEST_prices.parquet", "ticker": "TEST", "kind": "prices"},),
+        reviews=(approved_review("print('synthetic protocol fixture')", 2),),
     )
 
 
@@ -184,9 +217,96 @@ def test_query_returns_executed_program_numeric_result_and_provenance() -> None:
     assert payload["code"] == fixture_result("").code
     assert payload["sources"][0]["file"] == "TEST_prices.parquet"
     assert payload["attempts"] == 2
+    assert payload["reviews"][0]["decision"] == "approved"
+    assert (
+        payload["reviews"][0]["code_sha256"]
+        == hashlib.sha256(payload["code"].encode("utf-8")).hexdigest()
+    )
     assert payload["request_id"] == response.headers["x-request-id"]
     assert payload["request_id"] != "untrusted-caller-id"
     assert service.calls == ["TEST average"]
+
+
+def test_failed_analysis_retains_critique_without_exposing_private_diagnostics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rejected = ReviewRecord(
+        attempt=1,
+        code_sha256="a" * 64,
+        decision="revision_required",
+        critique="The signal uses future prices before they would be available.",
+        findings=(
+            ReviewFinding(
+                category="lookahead_bias",
+                message="Replace the negative shift with observations available at signal time.",
+            ),
+        ),
+    )
+    failure = AgentError("synthetic-private-review-diagnostic", reviews=(rejected,))
+    with caplog.at_level(logging.INFO), client_for(FixtureService(error=failure)) as client:
+        response = client.post("/v1/queries", json={"query": "TEST signal"}, headers=AUTH)
+    assert response.status_code == 422
+    payload = response.json()
+    assert payload["error"]["code"] == "analysis_failed"
+    assert payload["reviews"][0]["critique"] == rejected.critique
+    assert payload["reviews"][0]["findings"][0]["category"] == "lookahead_bias"
+    assert "synthetic-private-review-diagnostic" not in response.text + caplog.text
+    assert rejected.critique not in caplog.text
+    assert "value" not in payload
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"reviews": []},
+        {"attempts": 3},
+        {"code": "print('a different, unreviewed program')"},
+        {"reviews": [{"attempt": 2, "code_sha256": "a" * 64}]},
+    ],
+)
+def test_success_contract_rejects_missing_or_unbound_review(change: dict[str, Any]) -> None:
+    payload = fixture_result("TEST").to_dict()
+    payload["sources"] = list(payload["sources"])
+    payload["reviews"] = api._review_payload(fixture_result("TEST").reviews)
+    payload.update(change)
+    with pytest.raises(ValueError):
+        api.QueryResponse.model_validate({"request_id": "synthetic", **payload})
+
+
+def test_review_contract_rejects_false_approval_and_out_of_order_audit() -> None:
+    review = asdict(approved_review("print(1)"))
+    review["findings"] = [{"category": "data_leakage", "message": "A future value is used."}]
+    with pytest.raises(ValueError, match="findings"):
+        api.ReviewResponse.model_validate(review)
+    with pytest.raises(ValueError, match="increasing"):
+        api._review_payload((approved_review("print(1)", 2), approved_review("print(2)", 1)))
+
+
+def test_success_cannot_follow_a_failed_review() -> None:
+    """Review errors terminate the workflow; later approval cannot erase the failure."""
+    result = fixture_result("TEST")
+    payload = result.to_dict()
+    payload["sources"] = list(result.sources)
+    payload["reviews"] = [
+        {
+            "attempt": 1,
+            "code_sha256": "a" * 64,
+            "decision": "error",
+            "critique": "Review unavailable; this program was not executed.",
+            "findings": [],
+        },
+        *api._review_payload(result.reviews),
+    ]
+    with pytest.raises(ValueError, match="approval"):
+        api.QueryResponse.model_validate({"request_id": "synthetic", **payload})
+
+
+def test_private_openapi_describes_review_audit_on_success_and_failure() -> None:
+    with client_for() as client:
+        schema = client.get("/openapi.json", headers=AUTH).json()
+    assert "reviews" in schema["components"]["schemas"]["QueryResponse"]["required"]
+    assert "reviews" in schema["components"]["schemas"]["AnalysisErrorResponse"]["properties"]
+    assert "422" in schema["paths"]["/v1/queries"]["post"]["responses"]
 
 
 @pytest.mark.parametrize(
@@ -516,6 +636,9 @@ print(json.dumps({'answer': 'Synthetic fixture mean', 'value': float(frame['Clos
             ]
         ),
     )
+    monkeypatch.setattr(
+        api, "create_reviewer_llm", lambda _: FakeListChatModel(responses=[reviewer_response()])
+    )
     monkeypatch.setattr(api.shutil, "which", lambda _: pytest.fail("Docker must not be inspected"))
     app = create_app(
         api_settings=APISettings(
@@ -535,6 +658,10 @@ print(json.dumps({'answer': 'Synthetic fixture mean', 'value': float(frame['Clos
     assert result.json()["attempts"] == 2
     assert result.json()["code"] == script.strip()
     assert result.json()["sources"][0]["sha256"] == entry["sha256"]
+    assert [review["decision"] for review in result.json()["reviews"]] == [
+        "approved",
+        "approved",
+    ]
 
 
 @pytest.mark.anyio
@@ -704,7 +831,7 @@ async def test_upload_timeout_or_cancellation_holds_shared_analysis_capacity(
             assert available.status_code == after.status_code == 200
 
 
-def test_real_custom_upload_builds_index_and_is_queryable_without_yahoo_data(
+def test_real_custom_upload_builds_index_and_is_reviewed_before_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Upload -> typed Parquet -> FAISS -> actual REPL, using only synthetic CSV rows."""
@@ -755,7 +882,17 @@ def test_real_custom_upload_builds_index_and_is_queryable_without_yahoo_data(
             api,
             "create_llm",
             lambda _: FakeListChatModel(
-                responses=[script.replace("['Revenue']", "['missing']"), script]
+                responses=[
+                    script.replace("['Revenue'].mean()", "['Revenue'].rolling(1).mean().iloc[-1]"),
+                    script,
+                ]
+            ),
+        )
+        monkeypatch.setattr(
+            api,
+            "create_reviewer_llm",
+            lambda _: FakeListChatModel(
+                responses=[reviewer_response(approved=False), reviewer_response()]
             ),
         )
         result = client.post(
@@ -768,6 +905,11 @@ def test_real_custom_upload_builds_index_and_is_queryable_without_yahoo_data(
     assert result.status_code == 200, result.text
     assert result.json()["value"] == 3.0
     assert result.json()["attempts"] == 2
+    assert [review["decision"] for review in result.json()["reviews"]] == [
+        "revision_required",
+        "approved",
+    ]
+    assert result.json()["reviews"][0]["findings"][0]["category"] == "rolling_window"
     assert result.json()["sources"][0]["kind"] == "custom"
     assert result.json()["sources"][0]["display_name"] == "accounts.csv"
     assert failed.status_code == 422

@@ -3,7 +3,9 @@
 Quant-RAG retrieves financial dataset **schemas**, asks Gemini to write a Pandas/NumPy
 calculation, executes it through LangChain's `PythonREPLTool` inside a disposable
 Docker container by default, and returns the calculated JSON value with its code and data
-provenance. Python errors and invalid output trigger a bounded code-repair loop.
+provenance. A distinct **Reviewer Agent** checks each candidate for quantitative
+logic flaws before execution. Reviewer critiques, Python errors, and invalid
+output feed a bounded rewrite loop.
 
 The application has two independently deployable services: a **FastAPI backend**
 in `api.py` and a **Next.js / React / Tailwind frontend** in `frontend/`. The CLI
@@ -44,6 +46,8 @@ numerical answer prominently below it. Generated Python stays collapsed under
 **View Code**; source details are also optional. Drag a financial CSV or Excel
 file onto the upload area, or use its file picker, to make your data searchable.
 The page shows upload and calculation errors instead of inventing answers.
+Expand **Reviewer Critique** to inspect the verdict and actionable findings for
+each candidate, including rejected versions that never reached the REPL.
 The frontend also needs `FRONTEND_USERNAME` and a strong `FRONTEND_PASSWORD` of at
 least 16 characters for production; its HTTP Basic authentication protects both
 the page and its API proxy. Unconfigured authentication is allowed only in local
@@ -91,7 +95,9 @@ flowchart LR
     API --> Agent[Quant-RAG agent]
     Agent --> Retrieval
     Agent --> Gemini[Gemini code generation]
-    Agent --> Execution[Configured execution backend]
+    Agent --> Review[Independent Reviewer Agent]
+    Review -->|Critique: rewrite| Agent
+    Review -->|Approved script| Execution[Configured execution backend]
     Execution --> Result[Numeric result + Python + provenance]
     Result --> API
 ```
@@ -110,9 +116,44 @@ Except for `/healthz`, the routes below require `Authorization: Bearer API_TOKEN
 | `GET /openapi.json` | Authenticated OpenAPI schema; interactive `/docs` and `/redoc` are disabled |
 
 Successful analyses return `query`, `answer`, `value`, `unit`, `as_of`, `attempts`,
-`code`, `sources`, and `request_id`. `value` can be a finite scalar or a nested
+`code`, `sources`, `reviews`, and `request_id`. `value` can be a finite scalar or a nested
 numeric list/object. Errors use `{ "error": { "code": "...", "message": "...", "request_id": "..." } }`
 with an appropriate HTTP status; readiness failures use their status/detail model.
+Analysis failures also include a top-level `reviews` array so the audit is
+available even when no numerical answer is produced.
+
+### Quantitative review before execution
+
+The writer and reviewer use separate Gemini clients and conversations. Every
+generated script is sent to the reviewer together with the question and the same
+verified data schemas. Its review covers lookahead bias, rolling-window lengths
+and endpoints, chronological alignment, train/test or target leakage, and use of
+current fundamentals in historical calculations. It also checks available columns,
+units, missing observations, and the requested calculation convention. The
+reviewer has no REPL or other tools; its output is a concise verdict and concrete
+corrections, rather than another answer to the user's financial question.
+
+A rejected script is never executed. Its critique returns to the writer, and
+the replacement must pass a fresh review. Runtime-error repairs must also pass
+review. `QUANT_RAG_MAX_ATTEMPTS` bounds the total number of generated candidates,
+including review rejections; there is no unbounded reviewer retry loop. An
+unavailable reviewer or malformed verdict stops the analysis without executing
+that candidate. There is no option to bypass review for live CLI or API queries.
+
+Each `reviews` entry contains `attempt`, `code_sha256`, `decision`, `critique`,
+and `findings`. Decisions are `approved`, `revision_required`, or `error`;
+finding categories are `lookahead_bias`, `rolling_window`, `data_leakage`, and
+`other`. The final successful entry must approve the returned code's exact SHA-256
+and match its attempt number. Earlier approved candidates may still have failed
+at runtime; approval alone does not mean execution succeeded. The frontend shows
+this history under **Reviewer Critique**, and saved result JSON includes it.
+
+By default the reviewer uses `GEMINI_MODEL` with its own role and context. Set
+`GEMINI_REVIEWER_MODEL` to use another available Gemini model with the same private
+`GOOGLE_API_KEY`. Each valid candidate adds a review request, increasing latency
+and token usage; existing HTTP deadlines and admission limits still apply.
+An AI critique can miss errors and is not mathematical proof, a security boundary,
+or an independent check of the underlying financial rows.
 
 The asynchronous HTTP handlers run blocking agent work outside the event loop.
 The default limit is one upload or analysis per process; excess work receives 429
@@ -153,7 +194,8 @@ the environment is unnecessary. For application-only installation, use
 `uv sync --locked --no-dev` and `uv run --locked --no-dev python main.py ...`.
 
 `demo` requires authentic downloaded Parquet files and the configured execution backend. Only the
-LLM responses are scripted. `--repair` deliberately generates a nonexistent
+writer and reviewer responses are scripted. Reviewer approvals are explicitly
+labeled as demo protocol fixtures, not live quantitative judgments. `--repair` deliberately generates a nonexistent
 column, receives `KeyError`, then runs the corrected program. It independently
 checks the resulting 30-observation mean using `math.fsum`. Neither command
 needs an API key, contacts Gemini, or substitutes mock market data.
@@ -200,6 +242,7 @@ calls are used by the automated tests. Output JSON goes to stdout; logs go to st
 | `yfinance_cache.py` | requests-cache SQLite response storage with expiry, using yfinance’s curl transport |
 | `retriever.py` | LangChain FAISS schema retrieval, offline embeddings, ticker filtering, persistence and source integrity |
 | `agent.py` | Gemini-compatible generation, error feedback, bounded repair, typed numerical JSON validation |
+| `reviewer.py` | Separate quantitative review role, strict verdict parsing, exact-code approval, and bounded audit records |
 | `sandbox.py` | Explicit Docker/subprocess backends, verified Parquet snapshots, deadlines and bounded output |
 | `sandbox_worker.py` | Shared LangChain Python REPL worker, DATA_DIR input path, and structured exception capture |
 | `config.py` | Explicit project `.env` loading, data paths, and validated agent settings |
@@ -276,8 +319,8 @@ third-party FAISS binaries are not a supported import format.
   backtests. Financial reporting currency can differ from quote currency.
 - Values must be finite numbers or nonempty nested numeric collections. NaN,
   Infinity, malformed JSON, duplicate keys, and out-of-range source dates fail.
-- Returned code and source hashes make an analysis inspectable. Execution and
-  output validation do **not** prove that arbitrary model-generated formulas are
+- Returned code, reviewer critiques, and hashes make an analysis inspectable.
+  Reviewer approval, execution, and output validation do **not** prove that arbitrary model-generated formulas are
   financially correct or used every supplied source. Review generated code for
   consequential analyses. Only the fixed demo calculation has an independent
   numerical reference check.
@@ -372,7 +415,9 @@ out-of-date lockfile. No requirements export is needed.
 Set `USE_DOCKER_SANDBOX` (`True` by default), `QUANT_RAG_MAX_ATTEMPTS` (1–10, default 3),
 `QUANT_RAG_TIMEOUT_SECONDS` (1–300, default 30), and
 `QUANT_RAG_SANDBOX_IMAGE` in `.env`. The model has a 60-second request timeout and
-two transport retries. A bounded repair loop cannot fix unavailable infrastructure.
+two transport retries. The reviewer uses a separate client with the same limits;
+`GEMINI_REVIEWER_MODEL` optionally selects its model. A bounded repair loop cannot
+fix unavailable infrastructure.
 
 Set `QUANT_RAG_DATA_DIR` and `QUANT_RAG_INDEX_DIR` to override `data/` and
 `vector_store/`; absolute paths are supported and relative paths resolve from the

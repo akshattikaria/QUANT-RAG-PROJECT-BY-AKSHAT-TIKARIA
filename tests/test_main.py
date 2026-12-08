@@ -16,11 +16,13 @@ import pytest
 import config
 import main
 from config import Settings
+from reviewer import ReviewerAgent
 
 CONFIG_VARIABLES = (
     "GOOGLE_API_KEY",
     "USE_DOCKER_SANDBOX",
     "GEMINI_MODEL",
+    "GEMINI_REVIEWER_MODEL",
     "QUANT_RAG_SANDBOX_IMAGE",
     "QUANT_RAG_MAX_ATTEMPTS",
     "QUANT_RAG_TIMEOUT_SECONDS",
@@ -185,6 +187,43 @@ def test_gemini_configuration_does_not_make_a_request(
     assert sentinel not in caplog.text
 
 
+@pytest.mark.parametrize("reviewer_model", [None, "reviewer-test-model"])
+def test_reviewer_uses_distinct_client_and_optional_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reviewer_model: str | None
+) -> None:
+    """Writer and reviewer never share their client, even with the same model name."""
+    settings = replace(Settings.load(tmp_path), reviewer_model=reviewer_model)
+    monkeypatch.setenv("GOOGLE_API_KEY", "synthetic-constructor-test-key")
+    calls: list[dict[str, Any]] = []
+
+    def constructor(**kwargs: Any) -> object:
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(config, "ChatGoogleGenerativeAI", constructor)
+    writer = config.create_llm(settings)
+    reviewer = config.create_reviewer_llm(settings)
+    assert writer is not reviewer
+    assert [call["model"] for call in calls] == [
+        settings.model,
+        reviewer_model or settings.model,
+    ]
+    assert settings.model == "gemini-2.5-flash"
+
+
+def test_reviewer_model_loads_without_separate_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The optional reviewer model follows normal dotenv precedence."""
+    (tmp_path / ".env").write_text("GEMINI_REVIEWER_MODEL=file-reviewer\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_REVIEWER_MODEL", "exported-reviewer")
+    assert Settings.load(tmp_path).reviewer_model == "exported-reviewer"
+    monkeypatch.setenv("GEMINI_REVIEWER_MODEL", " ")
+    assert Settings.load(tmp_path).reviewer_model is None
+    with pytest.raises(ValueError, match="GOOGLE_API_KEY"):
+        config.create_reviewer_llm(Settings.load(tmp_path))
+
+
 def test_cli_help_exits_successfully(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         main.main(["--help"])
@@ -305,7 +344,7 @@ def test_cli_analysis_paths_use_selected_backend(
 ) -> None:
     """Both arbitrary questions and the scripted demo honor the false configuration."""
     settings = replace(Settings.load(tmp_path), use_docker_sandbox=False)
-    backend, model, retriever = object(), object(), object()
+    backend, model, retriever, reviewer_model = object(), object(), object(), object()
     selections: list[Settings] = []
     expected = 15.5
     if command == "demo":
@@ -327,10 +366,15 @@ def test_cli_analysis_paths_use_selected_backend(
             selected_retriever: object,
             selected_backend: object,
             max_attempts: int,
+            *,
+            reviewer: ReviewerAgent,
         ) -> None:
             assert selected_retriever is retriever
             assert selected_backend is backend
             assert max_attempts == settings.max_attempts
+            assert isinstance(reviewer, ReviewerAgent)
+            if command == "ask":
+                assert reviewer.llm is reviewer_model
 
         def answer(self, query: str) -> SimpleNamespace:
             return SimpleNamespace(value=expected, attempts=1, to_dict=lambda: {"value": expected})
@@ -340,6 +384,7 @@ def test_cli_analysis_paths_use_selected_backend(
 
     monkeypatch.setattr(main.Settings, "load", lambda: settings)
     monkeypatch.setattr(main, "create_llm", lambda _: model)
+    monkeypatch.setattr(main, "create_reviewer_llm", lambda _: reviewer_model)
     monkeypatch.setattr(main.SchemaRetriever, "load", lambda *_: retriever)
     monkeypatch.setattr(main, "create_sandbox", select_backend)
     monkeypatch.setattr(main, "DockerSandbox", forbidden_docker)

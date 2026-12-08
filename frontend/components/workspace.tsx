@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parseAnalysisResult, parseDatasets, type AnalysisResult, type Dataset, type UploadResult } from "@/lib/contracts";
+import { parseAnalysisResult, parseDatasets, parseFailureReviews, type AnalysisResult, type Dataset, type ReviewRecord, type UploadResult } from "@/lib/contracts";
 import { DataPanel } from "./data-panel";
 import { BrandMark, Icon } from "./icon";
 import { QueryComposer } from "./query-composer";
 import { ResultPanel } from "./result-panel";
+import { ReviewPanel } from "./review-panel";
 import { UploadPanel } from "./upload-panel";
 
 function publicMessage(payload: unknown, fallback: string): string {
@@ -27,6 +28,7 @@ export function Workspace() {
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
   const [error, setError] = useState("");
+  const [failureReviews, setFailureReviews] = useState<ReviewRecord[]>([]);
   const [elapsed, setElapsed] = useState(0);
   const active = useRef<AbortController | null>(null);
   const dataRequest = useRef<AbortController | null>(null);
@@ -80,14 +82,17 @@ export function Workspace() {
     if (disabled || active.current || !query.trim()) return;
     const controller = new AbortController();
     active.current = controller;
-    setBusy(true); setElapsed(0); setError(""); setResult(null);
+    setBusy(true); setElapsed(0); setError(""); setResult(null); setFailureReviews([]);
     try {
       const response = await fetch("/api/analyze", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: query.trim() }), signal: controller.signal,
       });
       const payload: unknown = await response.json();
-      if (!response.ok) throw new Error(publicMessage(payload, "We couldn’t calculate an answer. Please try again."));
+      if (!response.ok) {
+        if (!controller.signal.aborted && response.status === 422) setFailureReviews(parseFailureReviews(payload));
+        throw new Error(publicMessage(payload, "We couldn’t calculate an answer. Please try again."));
+      }
       const answer = parseAnalysisResult(payload);
       if (controller.signal.aborted) return;
       setResult(answer); setHistory((previous) => [answer, ...previous].slice(0, 5));
@@ -102,7 +107,7 @@ export function Workspace() {
 
   function reset() {
     if (disabled) return;
-    setQuery(""); setResult(null); setError("");
+    setQuery(""); setResult(null); setError(""); setFailureReviews([]);
     document.getElementById("research-question")?.focus();
   }
 
@@ -122,13 +127,14 @@ export function Workspace() {
         <p>Ask a question. Get the calculation.<br className="mobile-only"/> Start with market data or a spreadsheet of your own.</p>
       </div>
       <QueryComposer query={query} onChange={setQuery} onSubmit={() => void analyze()} busy={busy} disabled={disabled}/>
-      {busy && <div className="progress-panel" role="status" aria-live="polite"><span className="button-spinner"/><div><strong>Calculating your answer…</strong><p>We’re checking the data and working through the numbers.</p></div><span className="elapsed">{elapsed}s</span></div>}
+      {busy && <div className="progress-panel" role="status" aria-live="polite"><span className="button-spinner"/><div><strong>Calculating your answer…</strong><p>Writing, reviewing, and calculating from your data.</p></div><span className="elapsed">{elapsed}s</span></div>}
       {error && <div className="error-panel" role="alert"><Icon name="info" size={20}/><div><strong>We couldn’t find a reliable answer.</strong><p>{error}</p><button type="button" className="text-button" disabled={disabled} onClick={() => void analyze()}>Try again<Icon name="arrow" size={14}/></button></div></div>}
+      {error && <ReviewPanel reviews={failureReviews} failed/>}
       <div ref={resultAnchor} className="result-anchor" aria-live="polite">{result && <ResultPanel key={result.request_id} result={result}/>}</div>
       {result && <div className="new-question-row"><button type="button" className="text-button" onClick={reset} disabled={disabled}><Icon name="plus" size={15}/>Ask a new question</button></div>}
       <UploadPanel disabled={busy} onBusyChange={setUploading} onUploaded={uploaded} onAsk={askAboutFile}/>
       <DataPanel datasets={datasets} loading={dataLoading} onRefresh={() => void refreshData()} error={dataError}/>
-      {history.length > 1 && <details className="history-details"><summary>Recent questions<span>This session only</span><Icon name="chevron" size={15}/></summary><ul>{history.map((item) => <li key={item.request_id}><button type="button" disabled={disabled} onClick={() => { setResult(item); setQuery(item.query); setError(""); }}><Icon name="clock" size={14}/>{item.query}<Icon name="arrowUp" size={14}/></button></li>)}</ul></details>}
+      {history.length > 1 && <details className="history-details"><summary>Recent questions<span>This session only</span><Icon name="chevron" size={15}/></summary><ul>{history.map((item) => <li key={item.request_id}><button type="button" disabled={disabled} onClick={() => { setResult(item); setQuery(item.query); setError(""); setFailureReviews([]); }}><Icon name="clock" size={14}/>{item.query}<Icon name="arrowUp" size={14}/></button></li>)}</ul></details>}
     </main>
     <footer className="site-footer"><span><span className="tiny-square"/>REAL DATA. STRAIGHT ANSWERS.</span><p>Always review the source dates. Historical results aren’t investment advice.</p></footer>
   </div>;

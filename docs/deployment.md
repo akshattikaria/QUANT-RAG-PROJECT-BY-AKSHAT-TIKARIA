@@ -141,6 +141,7 @@ be unavailable until re-uploaded. `make clean` preserves `.workspace/`.
 | `GOOGLE_API_KEY` | Required for actual Gemini queries; provide through a secret manager |
 | `API_TOKEN` | Required for protected routes; random secret of at least 32 characters |
 | `GEMINI_MODEL` | `gemini-2.5-flash`; choose a model available to your account |
+| `GEMINI_REVIEWER_MODEL` | Empty uses `GEMINI_MODEL`; reviewer always has a separate client and conversation |
 | `USE_DOCKER_SANDBOX` | `True`; explicit `False` is required for the trusted Cloud Run setup |
 | `API_ALLOW_SUBPROCESS` | `false`; must also be `true` to permit subprocess use through HTTP |
 | `QUANT_RAG_DATA_DIR` | `data/`; relative paths resolve from the project root |
@@ -151,7 +152,7 @@ be unavailable until re-uploaded. `make clean` preserves `.workspace/`.
 | `API_QUERY_TIMEOUT_SECONDS` | `240`; accepted range is greater than zero through 600 |
 | `API_MAX_BODY_BYTES` | `32768` for ordinary requests; uploads use their separate 4 MiB file/envelope limits |
 | `API_CORS_ORIGINS` | Empty; optional comma-separated exact HTTP(S) origins, no wildcard |
-| `QUANT_RAG_MAX_ATTEMPTS` | `3`; bounded generation/repair attempts |
+| `QUANT_RAG_MAX_ATTEMPTS` | `3`; total generated candidates, including reviewer rejections and runtime repairs |
 | `QUANT_RAG_TIMEOUT_SECONDS` | `30`; deadline for each sandbox execution attempt |
 | `PORT` | `8080` in the backend container; supplied automatically by Cloud Run |
 | `LOG_LEVEL` | `INFO` |
@@ -172,6 +173,23 @@ availability; a 503 means the operator must fix a prerequisite. It does not prov
 that a future Gemini network call will succeed. Interactive `/docs` and `/redoc`
 are disabled; `GET /openapi.json` requires the same bearer token as analysis.
 Responses carry `X-Request-ID` and `Cache-Control: no-store`.
+
+Every valid generated candidate requires an independent quantitative review before
+execution. This adds one model request per candidate and can increase latency and
+token usage. The existing HTTP deadline covers writing, review, and execution
+together; review never bypasses admission limits. Review transport failures and
+invalid verdicts fail closed. Both model clients use the backend's private
+`GOOGLE_API_KEY`; no additional frontend credential is needed.
+
+Successful query responses include `reviews`, and analysis failures include a
+top-level `reviews` array alongside the sanitized error envelope. The frontend
+shows the bounded findings under **Reviewer Critique**, including rejected and
+failed reviews when no answer is available. Review records identify the candidate
+attempt and code SHA-256; they are returned with the response, not persisted as a
+separate audit database. Save result JSON to retain a successful audit. AI review
+does not replace human quantitative validation or execution isolation.
+Deploy the updated backend before the frontend: the frontend requires the new
+review audit and rejects successful responses without a matching final approval.
 
 ### Local backend container
 

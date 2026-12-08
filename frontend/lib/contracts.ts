@@ -1,6 +1,20 @@
 /** Runtime contracts shared by the server relay and the interactive workspace. */
 export type NumericValue = number | NumericValue[] | { [key: string]: NumericValue };
 
+export type ReviewCategory = "lookahead_bias" | "rolling_window" | "data_leakage" | "other";
+export interface ReviewFinding {
+  category: ReviewCategory;
+  message: string;
+}
+
+export interface ReviewRecord {
+  attempt: number;
+  code_sha256: string;
+  decision: "approved" | "revision_required" | "error";
+  critique: string;
+  findings: ReviewFinding[];
+}
+
 export interface AnalysisResult {
   request_id: string;
   query: string;
@@ -11,6 +25,7 @@ export interface AnalysisResult {
   attempts: number;
   code: string;
   sources: Record<string, unknown>[];
+  reviews: ReviewRecord[];
 }
 
 export interface Dataset {
@@ -61,6 +76,45 @@ function isoDate(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+/** Validate bounded, ordered review records and discard all non-contract fields. */
+export function parseReviews(value: unknown, maximumAttempt = 10): ReviewRecord[] {
+  if (!Number.isInteger(maximumAttempt) || maximumAttempt < 1 || maximumAttempt > 10 ||
+      !Array.isArray(value) || value.length > 10) throw new Error("Invalid reviewer audit");
+  let previousAttempt = 0;
+  let previousWasError = false;
+  return value.map((item: unknown): ReviewRecord => {
+    if (previousWasError || !object(item) || !Number.isInteger(item.attempt) ||
+        (item.attempt as number) <= previousAttempt || (item.attempt as number) > maximumAttempt ||
+        typeof item.code_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(item.code_sha256) ||
+        typeof item.decision !== "string" || !["approved", "revision_required", "error"].includes(item.decision) ||
+        !text(item.critique, 2000) || !Array.isArray(item.findings) || item.findings.length > 8 ||
+        (item.decision === "revision_required" ? item.findings.length === 0 : item.findings.length !== 0)) {
+      throw new Error("Invalid reviewer audit");
+    }
+    previousAttempt = item.attempt as number;
+    previousWasError = item.decision === "error";
+    const findings = item.findings.map((finding: unknown): ReviewFinding => {
+      if (!object(finding) || typeof finding.category !== "string" ||
+          !["lookahead_bias", "rolling_window", "data_leakage", "other"].includes(finding.category) ||
+          !text(finding.message, 1500)) throw new Error("Invalid reviewer audit");
+      return { category: finding.category as ReviewCategory, message: finding.message };
+    });
+    return {
+      attempt: item.attempt as number,
+      code_sha256: item.code_sha256,
+      decision: item.decision as ReviewRecord["decision"],
+      critique: item.critique,
+      findings,
+    };
+  });
+}
+
+/** Pre-analysis failures may have no review; never infer approval from absence. */
+export function parseFailureReviews(value: unknown): ReviewRecord[] {
+  if (!object(value)) throw new Error("Invalid analysis failure response");
+  return "reviews" in value ? parseReviews(value.reviews) : [];
+}
+
 export function parseAnalysisResult(value: unknown): AnalysisResult {
   if (
     !object(value) || !text(value.request_id, 128) || !text(value.query, 8_000) ||
@@ -70,6 +124,15 @@ export function parseAnalysisResult(value: unknown): AnalysisResult {
     !text(value.code, 32_000) || !Array.isArray(value.sources) ||
     value.sources.length < 1 || value.sources.length > 128 || !value.sources.every(object)
   ) throw new Error("Invalid analysis response");
+  let reviews: ReviewRecord[];
+  try {
+    reviews = parseReviews(value.reviews, value.attempts as number);
+    const last = reviews.at(-1);
+    if (!last || last.attempt !== value.attempts || last.decision !== "approved" ||
+        reviews.some((review) => review.decision === "error")) throw new Error("Missing approval");
+  } catch {
+    throw new Error("Invalid analysis response: missing or invalid reviewer approval");
+  }
   // Construct the public contract explicitly instead of forwarding extra fields.
   return {
     request_id: value.request_id,
@@ -81,6 +144,7 @@ export function parseAnalysisResult(value: unknown): AnalysisResult {
     attempts: value.attempts as number,
     code: value.code,
     sources: value.sources,
+    reviews,
   };
 }
 

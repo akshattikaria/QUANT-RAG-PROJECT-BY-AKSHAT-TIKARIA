@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -47,6 +47,7 @@ class Settings:
     cache_path: Path | None = None
     cache_ttl_seconds: int = 3600
     use_docker_sandbox: bool = USE_DOCKER_SANDBOX
+    reviewer_model: str | None = None
 
     @classmethod
     def load(cls, root: Path = PROJECT_ROOT) -> Settings:
@@ -82,6 +83,7 @@ class Settings:
                 os.getenv("USE_DOCKER_SANDBOX", str(USE_DOCKER_SANDBOX)),
                 "USE_DOCKER_SANDBOX",
             ),
+            reviewer_model=os.getenv("GEMINI_REVIEWER_MODEL", "").strip() or None,
         )
 
 
@@ -97,3 +99,12 @@ def create_llm(settings: Settings) -> ChatGoogleGenerativeAI:
         timeout=60,
         max_retries=2,
     )
+
+
+def create_reviewer_llm(settings: Settings) -> ChatGoogleGenerativeAI:
+    """Construct a distinct reviewer client using the same private API credential.
+
+    The reviewer has its own role and conversation even when both agents use the
+    same model name. Its optional model override never changes the writer client.
+    """
+    return create_llm(replace(settings, model=settings.reviewer_model or settings.model))
