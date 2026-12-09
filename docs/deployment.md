@@ -11,6 +11,15 @@ The default agent backend creates a fresh, restricted Docker container per
 analysis. Use that mode on a dedicated Docker-capable host when you need the
 existing container controls.
 
+Both backends enforce the same AST allowlist before launching generated code,
+and the REPL worker validates it again before execution. Only the approved
+in-memory quantitative subset and literal, retrieved Parquet input paths are
+accepted. Imports outside `pandas`, `numpy`, `math`, `statistics`, and `datetime`,
+dynamic execution/reflection, and file writers are rejected. Static rejections
+return diagnostic feedback to the writer; each rewrite must pass fresh reviewer
+approval and static validation. This is defense in depth, not an operating-system
+isolation boundary or a guarantee against library vulnerabilities.
+
 Cloud Run does **not** provide a Docker daemon for nested sandbox containers.
 The Cloud Run configuration below deliberately uses:
 
@@ -21,8 +30,9 @@ API_ALLOW_SUBPROCESS=true
 
 This configuration is for a **trusted single-tenant research workspace**. The
 Python child inherits the container's filesystem and network permissions.
-Removing secrets from its environment does not prevent generated code from
-accessing other container processes, files, or reachable metadata services.
+Removing secrets from its environment and filtering scripts do not provide an
+operating-system barrier to other container processes, files, or reachable
+metadata services if a policy bypass or library vulnerability is exploited.
 Cloud Run isolates the service instance from other tenants, not generated Python
 from the API process inside that instance. API authentication and a concurrency
 limit are not substitutes for that isolation.
@@ -344,6 +354,7 @@ Before publishing a new version, run:
 ```sh
 make sync
 make check
+make sast
 make test
 make frontend-install
 make frontend-check
@@ -352,6 +363,12 @@ make api-image
 make sandbox
 make test-docker
 ```
+
+The independent CI SAST job runs `make sast` with locked Bandit dependencies and
+fails on reported findings. Its production-code targets include root Python
+modules and `scripts/`; intentional worker execution and process-launch sites
+carry specific, documented suppressions. Run this scan when changing execution
+code, alongside the policy bypass and real-worker tests in `make test`.
 
 For a deployed workspace, verify `/healthz`, authenticated `/readyz`, the dataset
 catalog, a CSV/Excel upload, and one known calculation against your own data.

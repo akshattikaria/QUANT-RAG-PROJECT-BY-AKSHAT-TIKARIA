@@ -22,9 +22,7 @@ from sandbox import DockerSandbox, ExecutionBackend, SubprocessSandbox
 
 LOGGER = logging.getLogger(__name__)
 DEMO_QUERY = "What is the 30-day moving average of AAPL?"
-DEMO_CODE = """from pathlib import Path
-import json
-import pandas as pd
+DEMO_CODE = """import pandas as pd
 
 frame = pd.read_parquet(DATA_DIR / "AAPL_prices.parquet", engine="pyarrow")
 frame = frame.sort_values("Date")

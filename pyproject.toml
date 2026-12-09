@@ -34,6 +34,7 @@ dev = [
   "mypy==1.20.2",
   "pandas-stubs==2.3.3.260113",
   "httpx==0.29.0",
+  "bandit==1.9.4",
 ]
 # uv resolves all groups together. The project pins above also constrain this
 # worker-only subset, so host and sandbox share the same numerical versions.

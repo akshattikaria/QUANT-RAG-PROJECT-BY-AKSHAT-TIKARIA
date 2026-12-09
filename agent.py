@@ -42,8 +42,18 @@ pathlib.Path pointing to this attempt's input snapshots. Read only the listed
 Parquet files using DATA_DIR / "filename.parquet" and
 pandas.read_parquet(..., engine="pyarrow"). Do not redefine DATA_DIR or assume a
 particular absolute path. Never access the network, environment variables, other
-files, or subprocesses. pandas, numpy, json, pathlib and math imports are
-available. Do not modify inputs or install packages.
+files, or subprocesses. A mandatory static gate permits imports only from pandas,
+numpy, math, statistics, and datetime. pd, np, math, json.dumps, and DATA_DIR are
+already supplied. Do not import json or pathlib and do not construct Path objects.
+Read inputs only with pd.read_parquet(DATA_DIR / "literal_filename.parquet",
+engine="pyarrow"); columns may be a literal list of column names. Never write
+files or use other readers, dynamic code, reflection, private/dunder attributes,
+eval/query/apply/pipe/transform/agg, callbacks, function/class definitions, or
+dynamic callable aliases. Use vectorized expressions, direct rolling/groupby
+reducers, comprehensions, and ordinary loops instead. Do not rebind library names
+or DATA_DIR. Print JSON using the supplied json.dumps with allow_nan=False.
+Do not modify inputs or install packages. A StaticAnalysisError is a rejected
+candidate: correct the indicated policy violation and return the full script.
 
 Calculate using actual Parquet rows. Date is already a typed timezone-naive timestamp;
 FetchedAt is a UTC timestamp. Preserve these types and sort Date ascending before

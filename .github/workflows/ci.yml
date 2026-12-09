@@ -20,6 +20,18 @@ jobs:
       - run: make sync
       - run: make check
       - run: make test
+  sast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.9'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: make sync
+      - run: make sast
   sandbox:
     runs-on: ubuntu-latest
     steps:

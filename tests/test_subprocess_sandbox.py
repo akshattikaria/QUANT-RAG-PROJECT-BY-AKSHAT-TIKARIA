@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -55,19 +56,46 @@ def execute(source: Path, code: str, timeout: int = 30) -> sandbox.ExecutionResu
     )
 
 
-def test_real_parquet_computation_and_snapshot_cleanup(source: Path) -> None:
+def trusted_transport_probe(source: Path, code: str) -> sandbox.ExecutionResult:
+    """Exercise process transport with fixed test-owned code, outside generated-code execution.
+
+    Raw descriptors and process spawning are deliberately prohibited to generated
+    scripts. These trusted probes independently test the transport's containment
+    and cleanup mechanisms without weakening or monkeypatching the AST policy.
+    """
+    runner = SubprocessSandbox(source)
+    return runner._run_process(
+        [sys.executable, "-I", "-c", code],
+        b"",
+        cwd=source,
+        env=runner._environment(source),
+        manage_process_group=True,
+    )
+
+
+def test_real_parquet_computation_and_snapshot_cleanup(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The same DATA_DIR contract works with strict types and private local paths."""
+    directories: list[Path] = []
+    original = SubprocessSandbox._snapshot_data
+
+    def snapshot(self: SubprocessSandbox, destination: Path, *args: object) -> None:
+        directories.append(destination)
+        original(self, destination, *args)
+
+    monkeypatch.setattr(SubprocessSandbox, "_snapshot_data", snapshot)
     result = execute(
         source,
         "df = pd.read_parquet(DATA_DIR / 'fixture.parquet')\n"
         "assert str(df['Date'].dtype) == 'datetime64[ns]'\n"
         "assert str(df['Volume'].dtype) == 'int64'\n"
-        "print(json.dumps({'value': float(df['Close'].mean()), 'directory': str(DATA_DIR)}))",
+        "print(json.dumps({'value': float(df['Close'].mean())}))",
     )
     assert result.success, result.error
     payload = json.loads(result.output)
     assert payload["value"] == 2.0
-    assert not Path(payload["directory"]).exists()
+    assert directories and all(not directory.exists() for directory in directories)
     assert pd.read_parquet(source / "fixture.parquet")["Close"].tolist() == [1.0, 3.0]
 
 
@@ -86,6 +114,27 @@ def test_python_errors_are_structured(source: Path, code: str, error: str) -> No
     assert error in (result.error or "")
 
 
+def test_quantitative_libraries_and_c_extension_helpers(source: Path) -> None:
+    """Safe date and array operations retain their internal import dependencies."""
+    result = execute(
+        source,
+        "import math\n"
+        "import statistics\n"
+        "from datetime import datetime\n"
+        "df = pd.read_parquet(DATA_DIR / 'fixture.parquet')\n"
+        "assert str(np.dtype('int64')) == 'int64'\n"
+        "assert str(np.array([1, 2])) == '[1 2]'\n"
+        "stamp = datetime.strptime('2024-01-02', '%Y-%m-%d')\n"
+        "assert stamp.strftime('%Y-%m-%d') == '2024-01-02'\n"
+        "assert pd.Timestamp('2024-01-02').strftime('%Y') == '2024'\n"
+        "assert statistics.mean(df['Close']) == 2.0\n"
+        "assert math.sqrt(4) == 2.0\n"
+        "print(json.dumps({'value': float(df['Close'].rolling(2).mean().iloc[-1])}))",
+    )
+    assert result.success, result.error
+    assert json.loads(result.output)["value"] == 2.0
+
+
 def test_each_attempt_has_fresh_state(source: Path) -> None:
     """A previous REPL namespace cannot affect a later execution attempt."""
     first = execute(source, "private_state = 42\nprint('set')")
@@ -101,14 +150,14 @@ def test_parent_credentials_are_not_inherited(
     """The child environment omits arbitrary secrets, proxies and tracing variables."""
     for name in ("GOOGLE_API_KEY", "HTTP_PROXY", "LANGSMITH_API_KEY", "APP_PRIVATE_SECRET"):
         monkeypatch.setenv(name, "synthetic-parent-secret")
-    result = execute(
+    result = trusted_transport_probe(
         source,
-        "import os\n"
+        "import json, os\n"
         "assert all(name not in os.environ for name in "
         "('GOOGLE_API_KEY','HTTP_PROXY','LANGSMITH_API_KEY','APP_PRIVATE_SECRET'))\n"
         "assert os.environ['OPENBLAS_NUM_THREADS'] == '1'\n"
         "assert os.environ['ARROW_IO_THREADS'] == '1'\n"
-        "print('clean')",
+        "print(json.dumps({'success': True, 'output': 'clean', 'error': None}))",
     )
     assert result.success, result.error
     assert result.output.strip() == "clean"
@@ -124,6 +173,17 @@ def test_changed_input_never_starts_a_child(source: Path, monkeypatch: pytest.Mo
     )
     assert not result.success
     assert "DataIntegrityError" in (result.error or "")
+
+
+def test_worker_rechecks_policy_before_compilation(source: Path) -> None:
+    """A direct worker request cannot bypass the parent's static-analysis gate."""
+    from sandbox_worker import execute_user_code
+
+    marker = source / "forbidden-worker-write.txt"
+    result = execute_user_code(f"open({str(marker)!r}, 'w').write('blocked')", source)
+    assert result["success"] is False
+    assert "StaticAnalysisError" in result["error"]
+    assert not marker.exists()
 
 
 def test_oversized_source_never_starts_a_child(
@@ -147,14 +207,14 @@ def test_worker_output_limit(source: Path) -> None:
 
 def test_raw_output_limit(source: Path) -> None:
     """Direct file-descriptor output cannot bypass the parent's output limit."""
-    result = execute(source, "import os\nwhile True: os.write(1, b'x' * 4096)")
+    result = trusted_transport_probe(source, "import os\nwhile True: os.write(1, b'x' * 4096)")
     assert not result.success
     assert "OutputLimitError" in (result.error or "")
 
 
 def test_invalid_worker_protocol_is_reported(source: Path) -> None:
     """A child that bypasses the worker envelope is an execution failure."""
-    result = execute(source, "import os\nos.write(1, b'not-json')\nos._exit(0)")
+    result = trusted_transport_probe(source, "import os\nos.write(1, b'not-json')\nos._exit(0)")
     assert not result.success
     assert "SandboxProtocolError" in (result.error or "")
 
@@ -199,12 +259,13 @@ def test_completed_worker_group_is_not_signalled_twice(
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup")
 def test_descendants_are_killed_after_worker_exit(source: Path) -> None:
     """A background child remaining in the worker group cannot outlive execution."""
-    result = execute(
+    result = trusted_transport_probe(
         source,
-        "import os, subprocess, sys\n"
+        "import json, os, subprocess, sys\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
         "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-        "print(json.dumps({'pid': child.pid}))",
+        "print(json.dumps({'success': True, 'output': json.dumps({'pid': child.pid}), "
+        "'error': None}))",
     )
     assert result.success, result.error
     pid = json.loads(result.output)["pid"]

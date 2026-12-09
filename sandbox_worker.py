@@ -6,20 +6,33 @@ Local subprocess mode does not isolate filesystem or network permissions.
 
 from __future__ import annotations
 
+import builtins
 import io
 import json
 import math
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from langchain_experimental.tools import PythonREPLTool
 
+# -I excludes the script directory. Add only this trusted installation directory,
+# never the working directory or the uploaded-data snapshot, for the shared policy.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_policy  # noqa: E402
+
 MAX_INPUT_BYTES = 400_000  # JSON escaping can expand the 64 KiB source limit.
 MAX_OUTPUT_BYTES = 32_768
+# NumPy/datetime C extensions import these helpers using the active frame's
+# builtins when formatting arrays/dtypes or parsing dates. Generated source
+# cannot import them: the AST still admits only the five public module names.
+_C_EXTENSION_IMPORTS = frozenset(
+    {"numpy._core._dtype", "numpy._core.arrayprint", "time", "_strptime"}
+)
 
 
 class OutputLimitError(RuntimeError):
@@ -42,14 +55,41 @@ class LimitedTextBuffer(io.StringIO):
         return super().write(text)
 
 
+def _quant_import(
+    name: str,
+    globals: dict[str, Any] | None = None,
+    locals: dict[str, Any] | None = None,
+    fromlist: tuple[str, ...] = (),
+    level: int = 0,
+) -> Any:
+    """Back up the AST import policy while supporting known C-extension helpers."""
+    if level != 0 or name not in code_policy.ALLOWED_IMPORTS | _C_EXTENSION_IMPORTS:
+        raise ImportError("Only approved quantitative libraries may be imported")
+    return builtins.__import__(name, globals, locals, fromlist, level)
+
+
 def execute_user_code(code: str, data_dir: Path) -> dict[str, Any]:
     """Capture Python errors before PythonREPLTool turns them into text."""
     output = LimitedTextBuffer()
-    namespace = {"pd": pd, "np": np, "Path": Path, "json": json, "math": math, "DATA_DIR": data_dir}
     try:
+        # Recheck in the child so direct worker calls cannot skip the parent gate.
+        code_policy.validate_code(
+            code, [path.name for path in data_dir.iterdir() if path.suffix == ".parquet"]
+        )
+        allowed_builtins = {name: getattr(builtins, name) for name in code_policy.SAFE_BUILTINS}
+        allowed_builtins["__import__"] = _quant_import
+        namespace = {
+            "__builtins__": allowed_builtins,
+            "pd": pd,
+            "np": np,
+            "json": SimpleNamespace(dumps=json.dumps),
+            "math": math,
+            "DATA_DIR": data_dir,
+        }
         with redirect_stdout(output), redirect_stderr(output):
             compiled = compile(code, "<quant-rag-generated>", "exec")
-            exec(compiled, namespace, namespace)  # noqa: S102 -- selected execution backend only
+            # This is the purpose of the isolated worker, after mandatory AST validation.
+            exec(compiled, namespace, namespace)  # nosec B102
         return {"success": True, "output": output.getvalue(), "error": None}
     except BaseException as error:  # noqa: BLE001 -- isolate user SystemExit too
         # SystemExit must also become a failed attempt; fatal process termination

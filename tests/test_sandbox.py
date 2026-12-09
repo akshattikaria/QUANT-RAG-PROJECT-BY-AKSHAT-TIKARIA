@@ -8,12 +8,13 @@ import os
 import subprocess
 from itertools import pairwise
 from pathlib import Path
+from uuid import uuid4
 
 import pandas as pd
 import pytest
 
 import sandbox
-from sandbox import DockerSandbox, ExecutionResult
+from sandbox import DockerSandbox, ExecutionResult, SubprocessSandbox
 
 
 @pytest.fixture
@@ -125,6 +126,49 @@ def test_cleanup_after_failed_attempt(
     assert len(removed) == 1 and removed[0].startswith("quant-rag-")
 
 
+@pytest.mark.parametrize("backend", [DockerSandbox, SubprocessSandbox])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os as pd\npd.system('false')",
+        "from subprocess import run as mean\nmean(['false'])",
+        "import pandas as prices\nprices.read_pickle('untrusted.pkl')",
+        "df = pd.read_parquet(DATA_DIR / 'fixture_prices.parquet')\n"
+        "writer = df.to_pickle\nwriter('forbidden.pkl')",
+        "pd.DataFrame({'value': [1]}).to_csv('forbidden.csv')",
+        "np.save('forbidden.npy', np.array([1]))",
+        "getattr(pd, '_' + '_dict__')",
+        "pd.DataFrame({'x': [1]}).agg('to_pickle', 'forbidden.pkl')",
+        "callback = eval\ncallback('1 + 1')",
+        "pd.read_parquet(DATA_DIR / '../private.parquet')",
+        "pd.read_parquet('https://example.invalid/data.parquet')",
+        "if invalid syntax",
+        "print('\ud800')",
+    ],
+)
+def test_static_rejections_never_touch_execution_infrastructure(
+    parquet_directory: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: type[DockerSandbox] | type[SubprocessSandbox],
+    code: str,
+) -> None:
+    """Both public execution modes enforce the policy before data copies or child launch."""
+    monkeypatch.chdir(tmp_path)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("AST rejection must happen before infrastructure or filesystem access")
+
+    monkeypatch.setattr(sandbox.shutil, "which", forbidden)
+    monkeypatch.setattr(sandbox.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(backend, "_snapshot_data", forbidden)
+    result = backend(parquet_directory).execute(code, ["fixture_prices.parquet"])
+    assert not result.success
+    assert result.output == ""
+    assert "StaticAnalysisError" in (result.error or "")
+    assert not list(tmp_path.glob("forbidden.*"))
+
+
 @pytest.mark.parametrize("image", ["--privileged", "image;touch x", "", "bad image"])
 def test_invalid_image_reference_is_rejected(parquet_directory: Path, image: str) -> None:
     """Image names cannot be interpreted as Docker options or shell commands."""
@@ -168,7 +212,6 @@ def test_real_repl_and_keyerror(parquet_directory: Path) -> None:
     """Real LangChain REPL calculations and errors survive the worker protocol."""
     runner = DockerSandbox(parquet_directory)
     success = runner.execute(
-        "assert DATA_DIR == Path('/data')\n"
         "df = pd.read_parquet(DATA_DIR / 'fixture_prices.parquet')\n"
         "assert str(df['Date'].dtype) == 'datetime64[ns]'\n"
         "assert str(df['Close'].dtype) == 'float64'\n"
@@ -179,7 +222,8 @@ def test_real_repl_and_keyerror(parquet_directory: Path) -> None:
     assert success.success, success.error
     assert json.loads(success.output)["value"] == 1.0
     failure = runner.execute(
-        "pd.read_parquet('/data/fixture_prices.parquet')['missing']", ["fixture_prices.parquet"]
+        "pd.read_parquet(DATA_DIR / 'fixture_prices.parquet')['missing']",
+        ["fixture_prices.parquet"],
     )
     assert not failure.success
     assert failure.error is not None and "KeyError" in failure.error
@@ -190,11 +234,18 @@ def test_real_repl_and_keyerror(parquet_directory: Path) -> None:
 
 @pytest.mark.docker
 @docker_test
-def test_real_container_security_boundaries(parquet_directory: Path) -> None:
-    """Check non-root execution, read-only mounts, absent secrets, and no egress."""
+def test_real_container_security_boundaries(parquet_directory: Path, tmp_path: Path) -> None:
+    """A trusted probe independently checks the Docker flags' actual OS boundaries.
+
+    Generated programs cannot import these modules or attempt writes. Override
+    only the entrypoint for this fixed test probe; retain the real backend's
+    network, user, read-only mount, capabilities, and resource flags unchanged.
+    """
     code = """
+import json
 import os
 import socket
+from pathlib import Path
 assert os.geteuid() == 65532
 assert not os.environ.get('GOOGLE_API_KEY')
 assert not os.environ.get('HTTPS_PROXY')
@@ -212,9 +263,19 @@ except OSError:
     pass
 else:
     raise AssertionError('network boundary failed')
-print(json.dumps({'value': 1}))
+print(json.dumps({'success': True, 'output': json.dumps({'value': 1}), 'error': None}))
 """
-    result = DockerSandbox(parquet_directory).execute(code, ["fixture_prices.parquet"])
+    runner = DockerSandbox(parquet_directory)
+    snapshot = tmp_path / "boundary-probe"
+    runner._snapshot_data(snapshot, ["fixture_prices.parquet"])
+    container_name = f"quant-rag-probe-{uuid4().hex}"
+    command = runner._command(snapshot, container_name)
+    command[-1:-1] = ["--entrypoint", "/opt/quant-rag/.venv/bin/python"]
+    command.extend(["-I", "-c", code])
+    try:
+        result = runner._run_process(command, b"")
+    finally:
+        runner._remove_container(container_name)
     assert result.success, result.error
     assert json.loads(result.output)["value"] == 1
     assert pd.read_parquet(parquet_directory / "fixture_prices.parquet")["Close"].iloc[0] == 1.0

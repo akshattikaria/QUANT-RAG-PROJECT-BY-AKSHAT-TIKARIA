@@ -13,5 +13,6 @@
 !reviewer.py
 !sandbox.py
 !sandbox_worker.py
+!code_policy.py
 !yfinance_cache.py
 !uploads.py

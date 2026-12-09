@@ -134,8 +134,10 @@ reviewer has no REPL or other tools; its output is a concise verdict and concret
 corrections, rather than another answer to the user's financial question.
 
 A rejected script is never executed. Its critique returns to the writer, and
-the replacement must pass a fresh review. Runtime-error repairs must also pass
-review. `QUANT_RAG_MAX_ATTEMPTS` bounds the total number of generated candidates,
+the replacement must pass a fresh review. After approval, the script must also
+pass the deterministic AST security gate described below. Static-policy and
+runtime-error repairs must both pass fresh review. `QUANT_RAG_MAX_ATTEMPTS` bounds
+the total number of generated candidates,
 including review rejections; there is no unbounded reviewer retry loop. An
 unavailable reviewer or malformed verdict stops the analysis without executing
 that candidate. There is no option to bypass review for live CLI or API queries.
@@ -145,8 +147,9 @@ and `findings`. Decisions are `approved`, `revision_required`, or `error`;
 finding categories are `lookahead_bias`, `rolling_window`, `data_leakage`, and
 `other`. The final successful entry must approve the returned code's exact SHA-256
 and match its attempt number. Earlier approved candidates may still have failed
-at runtime; approval alone does not mean execution succeeded. The frontend shows
-this history under **Reviewer Critique**, and saved result JSON includes it.
+at static validation or runtime; approval alone does not mean execution succeeded.
+The frontend shows this history under **Reviewer Critique**, and saved result JSON
+includes it.
 
 By default the reviewer uses `GEMINI_MODEL` with its own role and context. Set
 `GEMINI_REVIEWER_MODEL` to use another available Gemini model with the same private
@@ -217,8 +220,10 @@ Subprocess mode is for **trusted local testing**. It runs with your user account
 filesystem and network access, without Docker's CPU/memory quotas or isolation.
 The child gets a minimal environment without forwarded API keys, a private working
 directory, hash-checked input snapshots, one numerical-library thread, bounded
-output, and a wall-clock timeout. These controls are not an operating-system
-security boundary; code can still access host files. `USE_DOCKER_SANDBOX=True`
+output, and a wall-clock timeout. The AST gate also restricts accepted scripts,
+but these controls are not an operating-system security boundary: a policy bypass
+or library vulnerability could expose host files and network access.
+`USE_DOCKER_SANDBOX=True`
 remains the default for generated code you do not trust. A Docker failure never
 automatically switches to local execution.
 
@@ -243,8 +248,9 @@ calls are used by the automated tests. Output JSON goes to stdout; logs go to st
 | `retriever.py` | LangChain FAISS schema retrieval, offline embeddings, ticker filtering, persistence and source integrity |
 | `agent.py` | Gemini-compatible generation, error feedback, bounded repair, typed numerical JSON validation |
 | `reviewer.py` | Separate quantitative review role, strict verdict parsing, exact-code approval, and bounded audit records |
-| `sandbox.py` | Explicit Docker/subprocess backends, verified Parquet snapshots, deadlines and bounded output |
-| `sandbox_worker.py` | Shared LangChain Python REPL worker, DATA_DIR input path, and structured exception capture |
+| `code_policy.py` | Shared AST allowlist for imports, operations, and literal Parquet input paths |
+| `sandbox.py` | Mandatory static preflight, explicit Docker/subprocess backends, verified Parquet snapshots, deadlines and bounded output |
+| `sandbox_worker.py` | Shared LangChain Python REPL worker, policy revalidation, restricted builtins, DATA_DIR input path, and structured exception capture |
 | `config.py` | Explicit project `.env` loading, data paths, and validated agent settings |
 | `api.py`, `api_config.py` | Authenticated asynchronous endpoints, readiness, request limits, and concurrency control |
 | `uploads.py` | Bounded CSV/Excel parsing, typed Parquet, and atomic combined FAISS snapshots |
@@ -329,6 +335,34 @@ third-party FAISS binaries are not a supported import format.
 
 ## Execution security
 
+Every generated script passes Python AST validation before either backend can
+start an execution process. The worker repeats this validation before compilation
+and execution. This gate is independent of the AI review, so a reviewer approval
+cannot authorize an operation outside the static policy.
+
+The accepted language is a conservative subset for in-memory quantitative work:
+
+- Imports are limited to `pandas`, `numpy`, `math`, `statistics`, and `datetime`,
+  with an allowlist of library operations. Submodule, wildcard, and relative
+  imports are rejected. `pd`, `np`, `math`, `json.dumps`, and `DATA_DIR` are already
+  available; scripts should not import `json` or `pathlib`.
+- Input reads use a literal retrieved filename, for example
+  `pd.read_parquet(DATA_DIR / 'AAPL_prices.parquet')`. The filename must be in the
+  invocation's allowlist. Arbitrary paths, URLs, other readers, and file writers
+  are rejected. Emit results with `print(json.dumps(...))`.
+- Dynamic execution and reflection are rejected, including `eval`, `exec`,
+  `compile`, `__import__`, all `getattr` calls, and private or dunder attributes.
+  Callback dispatch such as `apply`, `agg`, `transform`, and `pipe`, custom
+  function/class definitions, and callable aliases are outside the accepted
+  subset. Use vectorized expressions, direct reducers, or ordinary loops.
+
+A rejection returns `StaticAnalysisError` with a diagnostic to the writer's
+existing bounded repair loop. The replacement must pass a new quantitative
+review and static validation. Source size and AST complexity are bounded too.
+These checks reduce the available capabilities; they do not prove that Python
+or a numerical library cannot be exploited. Subprocess mode remains for trusted
+local or single-tenant use.
+
 The REPL is **not** a security boundary. With the default
 `USE_DOCKER_SANDBOX=True`, every generated program runs in a fresh Docker container with no network, a non-root user, read-only root and input files,
 all capabilities dropped, and `no-new-privileges`. It has a 512 MiB memory limit,
@@ -354,6 +388,7 @@ or multi-tenant workloads; an external executor service is not implemented here.
 ```sh
 make sync
 make check
+make sast
 make test
 make sandbox
 make test-docker
@@ -375,6 +410,7 @@ make test-live
 | `make frontend-build` | Build the production Next.js application |
 | `make sync` | Install the locked application and development dependencies |
 | `make check` | Run Ruff lint/format checks and Mypy |
+| `make sast` | Scan production Python modules and helpers with Bandit |
 | `make test` | Run tests that do not need Docker or live Yahoo access |
 | `make sandbox` | Build `quant-rag-sandbox:local` |
 | `make test-docker` | Run the opt-in Docker integration tests |
@@ -395,8 +431,14 @@ real REPL processes and check timeouts, output exhaustion, permissions, isolatio
 and error capture. The opt-in live pipeline test downloads actual Yahoo Finance
 data and uses only scripted LLM responses. Live external-service tests are kept
 out of default CI. CI uses the same locked `uv` and Make commands for Python 3.12
-Linux/macOS checks and Linux Docker tests, plus the frontend’s locked npm checks
-and production build. API tests inject controlled services/model responses; they
+Linux/macOS checks and Linux Docker tests, a separate Bandit SAST job, the API
+container startup check, and the frontend’s locked npm checks and production
+build. Bandit is a locked development dependency; the scan covers root production
+Python modules and `scripts/`. Intentional execution and process-launch sites
+have narrowly scoped, documented suppressions rather than global rule skips.
+Static-policy tests cover bypass attempts and rejection before process startup;
+an agent integration test verifies safe repair after rejection. API tests inject
+controlled services/model responses; they
 do not require a real Gemini key or replace production market data.
 
 `pyproject.toml` is the sole Python dependency manifest: application dependencies live in

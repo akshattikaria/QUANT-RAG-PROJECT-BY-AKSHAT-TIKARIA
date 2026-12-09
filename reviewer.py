@@ -72,6 +72,14 @@ the calculation. Require reads of the listed Parquet data and finite numerical
 JSON output (answer, value, unit, as_of) as the authoritative result. Report
 unsupported columns or syntactically invalid programs as other findings.
 
+Execution also enforces a strict AST policy: only pandas, numpy, math, statistics,
+and datetime imports; pd, np, math, json.dumps and DATA_DIR are already supplied.
+Programs may read only listed literal DATA_DIR / "filename.parquet" paths via
+pd.read_parquet. No file writes, other readers, dynamic code/reflection, private
+attributes, callback dispatch, function/class definitions, or callable aliases
+are allowed. Do not recommend json/pathlib imports or eval/query/apply/pipe/agg/
+transform; prefer direct vectorized operations and rolling/groupby reducers.
+
 Reject with concrete corrections when the code is flawed or insufficient to
 support the requested result. Approve only when no applicable flaw is identified;
 phrase approval as a review finding, never as guaranteed correctness.

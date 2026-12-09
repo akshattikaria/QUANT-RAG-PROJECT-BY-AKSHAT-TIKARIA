@@ -13,7 +13,9 @@ import logging
 import os
 import secrets
 import shutil
-import subprocess
+
+# Fixed Docker readiness probe; no user script or shell command is accepted.
+import subprocess  # nosec B404
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -259,11 +261,13 @@ class AgentService:
                     "for trusted, single-tenant use."
                 )
             return
-        if shutil.which("docker") is None:
+        executable = shutil.which("docker")
+        if executable is None:
             raise ServiceUnavailable("The configured Docker sandbox is unavailable.")
         try:
-            subprocess.run(
-                ["docker", "image", "inspect", settings.sandbox_image],
+            # The executable is resolved and the image comes from operator configuration.
+            subprocess.run(  # nosec B603
+                [executable, "image", "inspect", settings.sandbox_image],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -738,7 +742,8 @@ def create_app(
                     )
                 file = entries[0][1]
                 filename = file.filename
-                assert filename is not None
+                if filename is None:
+                    raise APIError(422, "invalid_upload", "A filename is required.")
                 content = await file.read(MAX_UPLOAD_BYTES + 1)
                 if len(content) > MAX_UPLOAD_BYTES:
                     raise APIError(413, "upload_too_large", "Files must be no larger than 4 MiB.")

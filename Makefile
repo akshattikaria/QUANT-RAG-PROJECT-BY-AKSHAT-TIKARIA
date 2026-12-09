@@ -5,7 +5,7 @@ PYTHON ?= python3
 ARGS ?= --help
 SANDBOX_IMAGE ?= quant-rag-sandbox:local
 
-.PHONY: help sync run test check sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build
+.PHONY: help sync run test check sast sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build
 
 help:
 	@printf '%s\n' \
@@ -19,6 +19,7 @@ help:
 	  'make frontend-build    Build the Vercel-ready frontend' \
 	  'make test         Run tests without Docker, Yahoo Finance, or API keys' \
 	  'make check        Check lint, formatting, and types' \
+	  'make sast         Scan production Python code with Bandit' \
 	  'make sandbox      Build the Docker sandbox image' \
 	  'make test-docker  Run integration tests against the sandbox image' \
 	  'make test-live    Run opt-in tests requiring Yahoo Finance network access' \
@@ -36,7 +37,12 @@ test:
 check:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
-	$(UV) run --locked mypy api.py api_config.py agent.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py
+	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py
+
+# Discover every root application module, plus production helpers recursively.
+# Test fixtures, dependencies, frontend code, and work artifacts are not targets.
+sast:
+	$(UV) run --locked bandit -r $(wildcard *.py) scripts
 
 api:
 	$(UV) run --locked uvicorn api:app --host 0.0.0.0 --port 9000 --no-access-log

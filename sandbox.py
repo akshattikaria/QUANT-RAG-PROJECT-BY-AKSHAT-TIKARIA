@@ -15,7 +15,9 @@ import re
 import shutil
 import signal
 import stat
-import subprocess
+
+# Controlled executor transport; generated programs never become shell commands.
+import subprocess  # nosec B404
 import sys
 import tempfile
 import threading
@@ -26,10 +28,14 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 from uuid import uuid4
 
+from code_policy import StaticAnalysisError, validate_code
+
 LOGGER = logging.getLogger(__name__)
 MAX_CODE_BYTES = 65_536
 MAX_OUTPUT_BYTES = 131_072
 MAX_DATA_BYTES = 67_108_864
+# This path belongs to a private container tmpfs, never to a shared host file.
+CONTAINER_TMP = "/tmp"  # nosec B108
 PROXY_NAMES = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -75,6 +81,28 @@ class _ExecutionBase:
             raise ValueError("Sandbox timeout must be between 1 and 300 seconds")
         self.data_dir = Path(data_dir).resolve()
         self.timeout_seconds = timeout_seconds
+
+    @staticmethod
+    def _preflight(code: str, allowed_files: Sequence[str]) -> ExecutionResult | None:
+        """Reject disallowed programs before snapshots, Docker lookup, or process startup."""
+        try:
+            if (
+                not isinstance(code, str)
+                or not code.strip()
+                or len(code.encode("utf-8")) > MAX_CODE_BYTES
+            ):
+                return ExecutionResult(
+                    False, "", "InputError: code must contain 1 to 65536 UTF-8 bytes"
+                )
+            validate_code(code, allowed_files)
+        except UnicodeError:
+            return ExecutionResult(
+                False, "", "StaticAnalysisError: Source must be valid UTF-8 Python text."
+            )
+        except StaticAnalysisError as error:
+            LOGGER.error("Generated program rejected by static analysis")
+            return ExecutionResult(False, "", f"StaticAnalysisError: {error}")
+        return None
 
     def _snapshot_data(
         self,
@@ -146,7 +174,8 @@ class _ExecutionBase:
             input_stream.write(payload)
             input_stream.seek(0)
             try:
-                process = subprocess.Popen(
+                # Only backend-owned argv is used; generated code arrives on stdin.
+                process = subprocess.Popen(  # nosec B603
                     command,
                     stdin=input_stream,
                     stdout=subprocess.PIPE,
@@ -155,7 +184,8 @@ class _ExecutionBase:
                     env=env,
                     start_new_session=manage_process_group and os.name == "posix",
                 )
-                assert process.stdout is not None and process.stderr is not None
+                if process.stdout is None or process.stderr is None:
+                    return ExecutionResult(False, "", "SandboxError: worker pipes unavailable")
 
                 def collect(stream: BinaryIO, destination: bytearray) -> None:
                     """Drain both pipes without allowing unbounded host memory use."""
@@ -305,11 +335,11 @@ class DockerSandbox(_ExecutionBase):
             "--log-driver",
             "none",
             "--tmpfs",
-            "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
+            f"{CONTAINER_TMP}:rw,noexec,nosuid,nodev,size=32m,mode=1777",
             "--mount",
             f"type=bind,source={snapshot},target=/data,readonly",
             "--workdir",
-            "/tmp",
+            CONTAINER_TMP,
         ]
         # Docker client proxy configuration can inject proxy credentials even
         # without --env flags. Empty explicit values override that behavior.
@@ -332,8 +362,13 @@ class DockerSandbox(_ExecutionBase):
     def _remove_container(container_name: str) -> None:
         """Kill and remove only this invocation's container after any outcome."""
         try:
-            subprocess.run(
-                ["docker", "rm", "--force", container_name],
+            executable = shutil.which("docker")
+            if executable is None:
+                LOGGER.error("Docker unavailable during sandbox cleanup")
+                return
+            # Resolved executable and an internally generated container name, never a shell.
+            subprocess.run(  # nosec B603
+                [executable, "rm", "--force", container_name],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
@@ -359,10 +394,9 @@ class DockerSandbox(_ExecutionBase):
         Agent calls supply ``expected_sha256`` from the retrieved manifest so
         the bytes executed against must match their retrieved provenance.
         """
-        if not code.strip() or len(code.encode("utf-8")) > MAX_CODE_BYTES:
-            return ExecutionResult(
-                False, "", "InputError: code must contain 1 to 65536 UTF-8 bytes"
-            )
+        failure = self._preflight(code, allowed_files)
+        if failure is not None:
+            return failure
         if shutil.which("docker") is None:
             return ExecutionResult(False, "", "SandboxUnavailable: Docker executable is required")
         container_name = f"quant-rag-{uuid4().hex}"
@@ -432,10 +466,9 @@ class SubprocessSandbox(_ExecutionBase):
         expected_sha256: Mapping[str, str] | None = None,
     ) -> ExecutionResult:
         """Run one local Python REPL process; never inspect or invoke Docker."""
-        if not code.strip() or len(code.encode("utf-8")) > MAX_CODE_BYTES:
-            return ExecutionResult(
-                False, "", "InputError: code must contain 1 to 65536 UTF-8 bytes"
-            )
+        failure = self._preflight(code, allowed_files)
+        if failure is not None:
+            return failure
         worker = Path(__file__).resolve().with_name("sandbox_worker.py")
         try:
             with tempfile.TemporaryDirectory(prefix="quant-rag-local-") as temporary:

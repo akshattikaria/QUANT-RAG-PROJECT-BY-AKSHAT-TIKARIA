@@ -3,3 +3,4 @@
 !pyproject.toml
 !uv.lock
 !sandbox_worker.py
+!code_policy.py

@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080
 WORKDIR /app
 COPY --chmod=0444 api.py api_config.py agent.py config.py data_ingestion.py main.py \
-    retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py ./
+    retriever.py reviewer.py sandbox.py sandbox_worker.py code_policy.py yfinance_cache.py uploads.py ./
 RUN mkdir -p /app/data /app/vector_store /app/.cache /app/.workspace \
     && chown 10001:10001 /app/data /app/vector_store /app/.cache /app/.workspace
 COPY --from=dependencies /app/.venv /app/.venv

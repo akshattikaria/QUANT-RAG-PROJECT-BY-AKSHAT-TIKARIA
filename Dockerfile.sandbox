@@ -11,9 +11,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/tmp
 
 WORKDIR /opt/quant-rag
-COPY pyproject.toml uv.lock sandbox_worker.py ./
+COPY pyproject.toml uv.lock sandbox_worker.py code_policy.py ./
 RUN uv sync --locked --only-group sandbox --python /usr/local/bin/python \
-    && chmod 0555 /opt/quant-rag /opt/quant-rag/sandbox_worker.py
+    && chmod 0555 /opt/quant-rag /opt/quant-rag/sandbox_worker.py /opt/quant-rag/code_policy.py
 USER 65532:65532
 WORKDIR /tmp
 ENTRYPOINT ["/opt/quant-rag/.venv/bin/python", "-I", "/opt/quant-rag/sandbox_worker.py"]

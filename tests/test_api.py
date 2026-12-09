@@ -620,9 +620,7 @@ def test_real_http_agent_repairs_script_and_executes_typed_parquet(
     monkeypatch.setattr(api.Settings, "load", lambda: settings)
     monkeypatch.setenv("GOOGLE_API_KEY", "synthetic-not-a-real-model-key")
     monkeypatch.setenv("API_TOKEN", TOKEN)
-    script = """import os
-assert 'GOOGLE_API_KEY' not in os.environ and 'API_TOKEN' not in os.environ
-frame = pd.read_parquet(DATA_DIR / 'TEST_prices.parquet')
+    script = """frame = pd.read_parquet(DATA_DIR / 'TEST_prices.parquet')
 print(json.dumps({'answer': 'Synthetic fixture mean', 'value': float(frame['Close'].mean()),
                   'unit': 'USD', 'as_of': '2000-01-03'}, allow_nan=False))
 """

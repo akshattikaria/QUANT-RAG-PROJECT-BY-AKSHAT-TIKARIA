@@ -402,8 +402,7 @@ def test_real_subprocess_backend_repairs_keyerror_without_docker(
             )
         ]
     )
-    script = """import json
-import pandas as pd
+    script = """import pandas as pd
 frame = pd.read_parquet(DATA_DIR / "TEST_prices.parquet", engine="pyarrow")
 value = float(frame["Adj Close"].mean())
 print(json.dumps({"answer": "Synthetic fixture mean", "value": value,
