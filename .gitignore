@@ -15,6 +15,9 @@ vector_store/
 *.egg-info/
 .DS_Store
 data/.ingestion.lock
+# Downloaded market data; recreate with `make run ARGS='ingest'`.
+data/*.parquet
+data/manifest.json
 .cache/
 *.sqlite
 *.sqlite-*

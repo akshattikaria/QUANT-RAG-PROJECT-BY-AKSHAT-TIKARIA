@@ -3,6 +3,8 @@
 UV ?= uv
 PYTHON ?= python3
 ARGS ?= --help
+# Local only by default; set API_HOST=0.0.0.0 to accept other devices.
+API_HOST ?= 127.0.0.1
 SANDBOX_IMAGE ?= quant-rag-sandbox:local
 
 .PHONY: help sync run test check sast sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build
@@ -45,7 +47,7 @@ sast:
 	$(UV) run --locked bandit -r $(wildcard *.py) scripts
 
 api:
-	$(UV) run --locked uvicorn api:app --host 0.0.0.0 --port 9000 --no-access-log
+	$(UV) run --locked uvicorn api:app --host $(API_HOST) --port 9000 --no-access-log
 
 api-image:
 	docker build -f Dockerfile -t quant-rag-api:local .

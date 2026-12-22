@@ -41,6 +41,9 @@ make api           # FastAPI on port 9000
 make frontend-dev  # Next.js on port 3000
 ```
 
+Both commands accept connections from this computer only. `make api API_HOST=0.0.0.0`
+opens the API to your network.
+
 The main page works like a search engine: ask a financial question and read the
 numerical answer prominently below it. Generated Python stays collapsed under
 **View Code**; source details are also optional. Drag a financial CSV or Excel
