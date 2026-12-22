@@ -570,3 +570,15 @@ def test_sandbox_infrastructure_failure_preserves_approval(
         ).answer("AAPL")
     assert raised.value.reviews[0].decision == "approved"
     assert "private executor" not in str(raised.value)
+
+
+def test_program_split_across_text_blocks_is_joined_exactly() -> None:
+    """Gemini can split one reply into blocks in the middle of a filename."""
+    code = 'frame = pd.read_parquet(DATA_DIR / "AAPL_prices.parquet", engine="pyarrow")'
+    blocks = [{"type": "text", "text": code[:47]}, {"type": "text", "text": code[47:]}]
+    model = ScriptedModel([AIMessage(content=blocks)])
+    sandbox = ScriptedSandbox([StubExecution(True, valid_output())])
+    result = QuantAgent(model, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "AAPL"
+    )
+    assert result.code == code

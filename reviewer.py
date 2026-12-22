@@ -173,7 +173,7 @@ def error_record(code: str, attempt: int) -> ReviewRecord:
 def _response_text(response: Any) -> str:
     content = response if isinstance(response, str) else getattr(response, "content", None)
     if isinstance(content, list):
-        content = "\n".join(
+        content = "".join(
             block["text"]
             for block in content
             if isinstance(block, dict)

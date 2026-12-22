@@ -158,7 +158,7 @@ def _response_text(response: Any) -> str:
             and isinstance(block.get("text"), str)
         ]
         if chunks:
-            return "\n".join(chunks)
+            return "".join(chunks)
     raise ResultValidationError("Model response contains no Python text")
 
 

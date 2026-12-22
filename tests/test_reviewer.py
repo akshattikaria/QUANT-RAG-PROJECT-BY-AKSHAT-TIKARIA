@@ -56,6 +56,13 @@ class ScriptedReviewerModel:
         "```json\n" + json.dumps(APPROVED) + "\n```",
         AIMessage(content=json.dumps(APPROVED)),
         AIMessage(content=[{"type": "text", "text": json.dumps(APPROVED)}]),
+        # Gemini can split one reply into blocks in the middle of a string.
+        AIMessage(
+            content=[
+                {"type": "text", "text": json.dumps(APPROVED)[:40]},
+                {"type": "text", "text": json.dumps(APPROVED)[40:]},
+            ]
+        ),
     ],
 )
 def test_approval_is_bound_to_exact_code_and_attempt(response: Any) -> None:
