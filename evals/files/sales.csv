@@ -1,0 +1,13 @@
+Date,Region,Product,Units,Price
+2026-01-05,North,Widget,120,9.50
+2026-01-12,South,Widget,80,9.50
+2026-01-19,North,Gadget,45,24.00
+2026-01-26,West,Gadget,30,24.00
+2026-02-02,South,Gadget,50,25.50
+2026-02-09,North,Widget,140,
+2026-02-16,West,Widget,95,9.75
+2026-02-23,South,Widget,,9.75
+2026-03-02,North,Gadget,60,25.50
+2026-03-09,West,Gadget,40,26.00
+2026-03-16,North,Widget,150,9.75
+2026-03-23,South,Gadget,55,26.00

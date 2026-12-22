@@ -7,7 +7,7 @@ ARGS ?= --help
 API_HOST ?= 127.0.0.1
 SANDBOX_IMAGE ?= quant-rag-sandbox:local
 
-.PHONY: help sync run test check sast sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build
+.PHONY: help sync run test check sast sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build eval-check eval-live eval-report
 
 help:
 	@printf '%s\n' \
@@ -25,6 +25,9 @@ help:
 	  'make sandbox      Build the Docker sandbox image' \
 	  'make test-docker  Run integration tests against the sandbox image' \
 	  'make test-live    Run opt-in tests requiring Yahoo Finance network access' \
+	  'make eval-check   Check eval answers, search, and cost without calling Gemini' \
+	  'make eval-live    Run the accuracy eval; uses Gemini quota, needs CONFIRM=yes' \
+	  'make eval-report  Summarize recorded eval runs' \
 	  'make clean        Remove generated caches and build/coverage artifacts'
 
 sync:
@@ -39,7 +42,7 @@ test:
 check:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
-	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py
+	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py evals
 
 # Discover every root application module, plus production helpers recursively.
 # Test fixtures, dependencies, frontend code, and work artifacts are not targets.
@@ -74,6 +77,17 @@ test-docker:
 
 test-live:
 	QUANT_RAG_RUN_LIVE_TESTS=1 $(UV) run --locked pytest -m live
+
+eval-check:
+	$(UV) run --locked python -m evals.run check
+	$(UV) run --locked python -m evals.run retrieval
+	$(UV) run --locked python -m evals.run estimate
+
+eval-live:
+	$(UV) run --locked python -m evals.run live $(if $(filter yes,$(CONFIRM)),--confirm-spend) $(EVAL_ARGS)
+
+eval-report:
+	$(UV) run --locked python -m evals.run report $(EVAL_ARGS)
 
 clean:
 	$(PYTHON) scripts/clean.py

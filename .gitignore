@@ -29,3 +29,5 @@ frontend/coverage/
 frontend/playwright-report/
 frontend/test-results/
 .workspace/
+# Raw model output; publish the summary instead.
+evals/results/*/runs.jsonl
