@@ -150,7 +150,7 @@ be unavailable until re-uploaded. `make clean` preserves `.workspace/`.
 | --- | --- |
 | `GOOGLE_API_KEY` | Required for actual Gemini queries; provide through a secret manager |
 | `API_TOKEN` | Required for protected routes; random secret of at least 32 characters |
-| `GEMINI_MODEL` | `gemini-2.5-flash`; choose a model available to your account |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite`; choose a model available to your account |
 | `GEMINI_REVIEWER_MODEL` | Empty uses `GEMINI_MODEL`; reviewer always has a separate client and conversation |
 | `USE_DOCKER_SANDBOX` | `True`; explicit `False` is required for the trusted Cloud Run setup |
 | `API_ALLOW_SUBPROCESS` | `false`; must also be `true` to permit subprocess use through HTTP |

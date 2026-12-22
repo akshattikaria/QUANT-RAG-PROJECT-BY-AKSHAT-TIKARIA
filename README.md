@@ -235,7 +235,7 @@ make run ARGS='ask "Compare the annualized daily return volatility of AAPL and M
 ```
 
 Do not paste keys into code or commit `.env`. Exported environment variables take
-precedence over `.env`. `GEMINI_MODEL` defaults to `gemini-2.5-flash` and can be
+precedence over `.env`. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite` and can be
 changed to a model available to your account. No real Gemini credentials or API
 calls are used by the automated tests. Output JSON goes to stdout; logs go to stderr.
 

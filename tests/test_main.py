@@ -208,7 +208,7 @@ def test_reviewer_uses_distinct_client_and_optional_model(
         settings.model,
         reviewer_model or settings.model,
     ]
-    assert settings.model == "gemini-2.5-flash"
+    assert settings.model == "gemini-3.5-flash-lite"
 
 
 def test_reviewer_model_loads_without_separate_credentials(

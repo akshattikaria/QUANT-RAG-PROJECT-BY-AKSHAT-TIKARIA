@@ -73,7 +73,7 @@ class Settings:
         return cls(
             data_dir=_path_setting(root, "QUANT_RAG_DATA_DIR", "data"),
             index_dir=_path_setting(root, "QUANT_RAG_INDEX_DIR", "vector_store"),
-            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+            model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             sandbox_image=os.getenv("QUANT_RAG_SANDBOX_IMAGE", "quant-rag-sandbox:local"),
             max_attempts=attempts,
             timeout_seconds=timeout,
