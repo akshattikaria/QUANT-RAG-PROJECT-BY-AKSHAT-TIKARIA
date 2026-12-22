@@ -12,7 +12,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from retriever import RetrievalError, SchemaEmbeddings, SchemaRetriever
+from retriever import (
+    RetrievalError,
+    SchemaEmbeddings,
+    SchemaRetriever,
+    _company_alias,
+    _names_company,
+)
 
 
 def make_manifest(data_dir: Path) -> dict:
@@ -306,7 +312,7 @@ def test_custom_and_market_coverage_survive_explicit_ticker_filter(tmp_path: Pat
     second = add_custom_dataset(data, manifest, upload_id="b" * 32)
     retriever = SchemaRetriever.build(data, tmp_path / "index")
     documents = retriever.retrieve("Compare AAPL prices and uploaded OPERATINGCOST", k=1)
-    assert {doc.metadata["kind"] for doc in documents} == {"prices", "custom"}
+    assert {doc.metadata["kind"] for doc in documents} == {"prices", "financials", "custom"}
     documents = retriever.retrieve("Compare AAPL with budget.csv and revenue.xlsx", k=1)
     filenames = {doc.metadata["file"] for doc in documents}
     assert first["file"] in filenames and second["file"] in filenames
@@ -344,3 +350,60 @@ def test_independently_fetched_market_snapshot_keeps_its_date(tmp_path: Path) ->
         doc for doc in retriever.retrieve("AAPL") if doc.metadata["kind"] == "financials"
     )
     assert financials.metadata["fetched_at"] == "2000-01-03T12:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("name", "alias"),
+    [
+        ("Apple Inc.", "Apple"),
+        ("Tesla, Inc.", "Tesla"),
+        ("Microsoft Corporation", "Microsoft"),
+        ("The Coca-Cola Company", "Coca-Cola"),
+        ("Amazon.com, Inc.", "Amazon"),
+        ("X Corp.", ""),
+        ("", ""),
+    ],
+)
+def test_company_names_are_shortened_to_common_usage(name: str, alias: str) -> None:
+    assert _company_alias(name) == alias
+
+
+@pytest.mark.parametrize(
+    ("query", "matches"),
+    [
+        ("How has Target done?", True),
+        ("how has target done?", True),
+        ("Did Target's price rise?", True),
+        ("What is my target return in AAPL?", False),
+        ("Targeted spending by Department", False),
+    ],
+)
+def test_company_names_do_not_match_ordinary_words(query: str, matches: bool) -> None:
+    assert _names_company(query, "Target") is matches
+
+
+def add_company_names(data_dir: Path) -> None:
+    """Rewrite the synthetic fundamentals with names stored the way ingestion does."""
+    manifest = json.loads((data_dir / "manifest.json").read_text())
+    names = {"AAPL": "Apple Inc.", "MSFT": "Microsoft Corporation", "TSLA": "Tesla, Inc."}
+    for entry in manifest["datasets"]:
+        if entry["kind"] != "financials":
+            continue
+        path = data_dir / entry["file"]
+        field = pa.field("shortName", pa.string(), nullable=True)
+        table = pq.read_table(path).append_column(field, [[names[entry["ticker"]]]])
+        pq.write_table(table, path)
+        entry["columns"].append({"name": "shortName", "dtype": "string", "nullable": True})
+        entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (data_dir / "manifest.json").write_text(json.dumps(manifest))
+
+
+def test_company_name_supplies_every_file_for_that_stock_only(tmp_path: Path) -> None:
+    make_manifest(tmp_path / "data")
+    add_company_names(tmp_path / "data")
+    SchemaRetriever.build(tmp_path / "data", tmp_path / "index")
+    retriever = SchemaRetriever.load(tmp_path / "data", tmp_path / "index")
+    files = {doc.metadata["file"] for doc in retriever.retrieve("How did Apple's stock do?")}
+    assert files == {"AAPL_prices.parquet", "AAPL_financials.parquet"}
+    mixed = {doc.metadata["file"] for doc in retriever.retrieve("Compare Tesla with MSFT", k=1)}
+    assert {"TSLA_prices.parquet", "MSFT_prices.parquet"} <= mixed

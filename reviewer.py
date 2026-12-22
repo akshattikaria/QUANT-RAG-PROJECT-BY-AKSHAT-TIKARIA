@@ -72,6 +72,13 @@ the calculation. Require reads of the listed Parquet data and finite numerical
 JSON output (answer, value, unit, as_of) as the authoritative result. Report
 unsupported columns or syntactically invalid programs as other findings.
 
+5. Answering the exact question: reject a program that replaces the requested
+company, period, date, window, or measure with a different one, even when its
+answer text admits it. A program that only prints {"cannot_answer": "reason"} is
+the correct result when the supplied schemas and coverage cannot support the exact
+question, and it needs no Parquet reads or numeric fields. Approve it after
+confirming that, and reject it when the supplied data can answer the question.
+
 Execution also enforces a strict AST policy: only pandas, numpy, math, statistics,
 and datetime imports; pd, np, math, json.dumps and DATA_DIR are already supplied.
 Programs may read only listed literal DATA_DIR / "filename.parquet" paths via

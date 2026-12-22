@@ -34,7 +34,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from agent import AgentError, AnalysisResult, QuantAgent
+from agent import AgentError, AnalysisDeclined, AnalysisResult, QuantAgent
 from api_config import APISettings
 from config import Settings, create_llm, create_reviewer_llm
 from main import create_sandbox
@@ -340,7 +340,7 @@ class APIError(Exception):
     def __init__(
         self, status: int, code: str, message: str, *, reviews: list[dict[str, Any]] | None = None
     ) -> None:
-        """Capture a public message that never interpolates arbitrary exception text."""
+        """Capture a public message; only a reviewed decline carries program text."""
         self.status = status
         self.code = code
         self.message = message
@@ -681,6 +681,11 @@ def create_app(
             result = await run_operation(lambda: query_service.answer(payload.query), "analysis")
         except ServiceUnavailable as exc:
             raise APIError(503, "service_unavailable", str(exc)) from None
+        except AnalysisDeclined as exc:
+            # Bounded, reviewed program output with the same trust as an answer's text.
+            raise APIError(
+                422, "analysis_declined", exc.reason, reviews=_review_payload(exc.reviews)
+            ) from None
         except AgentError as exc:
             raise APIError(
                 422,

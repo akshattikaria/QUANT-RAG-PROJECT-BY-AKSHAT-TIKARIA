@@ -658,7 +658,7 @@ class _Policy(ast.NodeVisitor):
             module = node.module
             for alias in node.names:
                 if alias.name not in _MODULE_CALLS[module] | _MODULE_VALUES[module]:
-                    _reject(node, "This imported member is outside the quantitative allowlist.")
+                    _reject(node, f"{module}.{alias.name[:60]} is not on the import allowlist.")
                 self._register_alias(node, alias.asname or alias.name, (module, alias.name))
         else:
             for alias in node.names:
@@ -687,7 +687,7 @@ class _Policy(ast.NodeVisitor):
         if name in self.bindings or name in SAFE_BUILTINS or name == "DATA_DIR":
             _reject(node, "Library aliases, DATA_DIR, and builtin helpers cannot be reassigned.")
         if name.startswith("_") or name in _FORBIDDEN_NAMES:
-            _reject(node, "Private names and dangerous builtin names are not permitted.")
+            _reject(node, f"The name {name[:60]!r} is private or reserved; choose another name.")
 
     def generic_visit(self, node: ast.AST) -> None:
         if not isinstance(node, _ALLOWED_NODES):
@@ -698,7 +698,7 @@ class _Policy(ast.NodeVisitor):
         if isinstance(node.ctx, ast.Store):
             self._binding(node, node.id)
         if node.id.startswith("_") or node.id in _FORBIDDEN_NAMES:
-            _reject(node, "Private names and dangerous builtins/reflection are not permitted.")
+            _reject(node, f"The name {node.id[:60]!r} is private or forbidden.")
         if node.id == "DATA_DIR" and id(node) not in self.path_names:
             _reject(node, "Use DATA_DIR only in a direct allowlisted Parquet read.")
         if self._path(node) == ("pandas", "read_parquet"):
@@ -716,13 +716,13 @@ class _Policy(ast.NodeVisitor):
             member = ".".join(path[1:])
             leaves = _MODULE_CALLS[path[0]] | _MODULE_VALUES[path[0]]
             if member not in leaves and not any(value.startswith(member + ".") for value in leaves):
-                _reject(node, "This library member is outside the quantitative allowlist.")
+                _reject(node, f"{'.'.join(path)[:80]} is not on the allowlist; use another way.")
             if path == ("pandas", "read_parquet"):
                 parent = self.parents.get(id(node))
                 if not isinstance(parent, ast.Call) or parent.func is not node:
                     _reject(node, "Parquet readers cannot be aliased or passed as callbacks.")
         elif node.attr not in _METHODS | _PROPERTIES:
-            _reject(node, "This attribute is outside the in-memory quantitative allowlist.")
+            _reject(node, f"Attribute .{node.attr[:60]} is not on the allowlist; use another way.")
         if path in _SENSITIVE_CALLS or (path is None and node.attr in _SENSITIVE_METHODS):
             self._direct_reference(node)
         self.generic_visit(node)
@@ -750,7 +750,7 @@ class _Policy(ast.NodeVisitor):
         path = self._path(node.func)
         if path:
             if ".".join(path[1:]) not in _MODULE_CALLS[path[0]]:
-                _reject(node, "Only allowlisted quantitative library functions may be called.")
+                _reject(node, f"{'.'.join(path)[:80]}() is not on the allowlist; use another way.")
             if path == ("pandas", "read_parquet"):
                 self._parquet_read(node)
             elif path == ("json", "dumps"):
@@ -764,8 +764,8 @@ class _Policy(ast.NodeVisitor):
             if node.func.id not in SAFE_BUILTINS:
                 _reject(
                     node,
-                    "Only allowlisted builtins or directly imported numeric functions "
-                    "may be called.",
+                    f"{node.func.id[:60]}() is not on the allowlist; call only permitted "
+                    "builtins or directly imported numeric functions.",
                 )
             if node.func.id == "print" and any(
                 keyword.arg not in {"sep", "end", "flush"} for keyword in node.keywords
@@ -773,7 +773,10 @@ class _Policy(ast.NodeVisitor):
                 _reject(node, "print may write only to captured output; file= is forbidden.")
         elif isinstance(node.func, ast.Attribute):
             if node.func.attr not in _METHODS:
-                _reject(node, "Only allowlisted in-memory methods may be called.")
+                _reject(
+                    node,
+                    f"Method .{node.func.attr[:60]}() is not on the allowlist; use another way.",
+                )
         else:
             _reject(node, "Dynamic callable targets are forbidden; use direct numeric operations.")
         self._sensitive_arguments(node, path)

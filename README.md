@@ -120,7 +120,9 @@ Except for `/healthz`, the routes below require `Authorization: Bearer API_TOKEN
 
 Successful analyses return `query`, `answer`, `value`, `unit`, `as_of`, `attempts`,
 `code`, `sources`, `reviews`, and `request_id`. `value` can be a finite scalar or a nested
-numeric list/object. Errors use `{ "error": { "code": "...", "message": "...", "request_id": "..." } }`
+numeric list/object. When the data cannot answer the exact question, the API returns
+422 with code `analysis_declined` and a short reason instead of a substitute number.
+Other errors use `{ "error": { "code": "...", "message": "...", "request_id": "..." } }`
 with an appropriate HTTP status; readiness failures use their status/detail model.
 Analysis failures also include a top-level `reviews` array so the audit is
 available even when no numerical answer is produced.

@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import api
-from agent import AgentError, AnalysisResult
+from agent import AgentError, AnalysisDeclined, AnalysisResult
 from api import AgentService, Dataset, Readiness, ServiceUnavailable, create_app
 from api_config import APISettings
 from config import Settings
@@ -912,3 +912,16 @@ def test_real_custom_upload_builds_index_and_is_reviewed_before_execution(
     assert result.json()["sources"][0]["display_name"] == "accounts.csv"
     assert failed.status_code == 422
     assert remaining.json() == catalog.json()  # A failed upload cannot replace published data.
+
+
+def test_declined_question_returns_its_reason_and_reviews() -> None:
+    reason = "The data has daily prices only, so a 10:30 AM price is unavailable."
+    failure = AnalysisDeclined(reason, reviews=(approved_review("print('decline')"),))
+    with client_for(FixtureService(error=failure)) as client:
+        response = client.post("/v1/queries", json={"query": "TEST at 10:30"}, headers=AUTH)
+    payload = response.json()
+    assert response.status_code == 422
+    assert payload["error"]["code"] == "analysis_declined"
+    assert payload["error"]["message"] == reason
+    assert payload["reviews"][0]["decision"] == "approved"
+    assert "value" not in payload

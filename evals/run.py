@@ -20,7 +20,14 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage
 
-from agent import SYSTEM_PROMPT, AgentError, QuantAgent, ResultValidationError, _parse_result
+from agent import (
+    SYSTEM_PROMPT,
+    AgentError,
+    AnalysisDeclined,
+    QuantAgent,
+    ResultValidationError,
+    _parse_result,
+)
 from config import PROJECT_ROOT, Settings, create_llm, create_reviewer_llm
 from evals.grading import grade
 from evals.questions import FILES_DIR, QUESTIONS, UPLOAD_FILES, Question, Reference
@@ -204,6 +211,7 @@ def run_question(
         else:
             row["outcome"] = "correct" if question.answer is None else "no_answer"
         row["error"] = str(exc)[:1000]
+        row["declined"] = isinstance(exc, AnalysisDeclined)
     row["seconds"] = round(time.monotonic() - started - (pacer.waited - waited), 3)
     row["calls"] = recording_writer.calls + recording_reviewer.calls
     row["cost"] = sum(cost(call["input"], call["output"]) for call in row["calls"])

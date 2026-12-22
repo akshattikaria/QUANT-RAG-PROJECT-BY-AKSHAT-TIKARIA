@@ -434,3 +434,18 @@ def test_fixed_timezones_dtypes_and_non_jit_calculations_remain_available(code: 
 def test_library_execution_engines_cannot_enable_jit_compilation(code: str) -> None:
     with pytest.raises(StaticAnalysisError):
         validate_code(code, FILES)
+
+
+@pytest.mark.parametrize(
+    ("code", "blocked"),
+    [
+        ("frame = pd.DataFrame({'a': [1]})\nframe.to_pickle('x')", ".to_pickle()"),
+        ("import pandas as pd\npd.read_pickle('x')", "pandas.read_pickle"),
+        ("eval('1')", "eval()"),
+        ("mystery(1)", "mystery()"),
+    ],
+)
+def test_rejections_name_the_blocked_call_so_it_can_be_replaced(code: str, blocked: str) -> None:
+    with pytest.raises(StaticAnalysisError) as rejected:
+        validate_code(code, FILES)
+    assert blocked in str(rejected.value)

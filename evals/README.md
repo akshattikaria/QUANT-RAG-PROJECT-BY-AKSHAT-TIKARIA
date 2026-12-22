@@ -38,4 +38,4 @@ Interrupted runs resume. Download data first with `make run ARGS='ingest'`.
 
 The questions were written by this project, not by outside users, and cover three stocks
 and three small, clean files. A decline is not checked for a good explanation, so a crash
-on a "should decline" question also passes. Results apply only to the model and date shown.
+on a "should decline" question also passes; the report counts declines with a stated reason. Results apply only to the model and date shown.

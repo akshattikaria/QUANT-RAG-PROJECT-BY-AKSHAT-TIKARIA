@@ -115,6 +115,13 @@ export function parseFailureReviews(value: unknown): ReviewRecord[] {
   return "reviews" in value ? parseReviews(value.reviews) : [];
 }
 
+/** Read the reviewed explanation for a declined question, or null for other failures. */
+export function parseDeclineReason(value: unknown): string | null {
+  if (!object(value) || !object(value.error) || value.error.code !== "analysis_declined") return null;
+  if (!text(value.error.message, 500)) throw new Error("Invalid decline reason");
+  return value.error.message;
+}
+
 export function parseAnalysisResult(value: unknown): AnalysisResult {
   if (
     !object(value) || !text(value.request_id, 128) || !text(value.query, 8_000) ||

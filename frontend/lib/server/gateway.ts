@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { parseAnalysisResult, parseDatasets, parseFailureReviews, parseUploadResult, type ReviewRecord } from "@/lib/contracts";
+import { parseAnalysisResult, parseDatasets, parseDeclineReason, parseFailureReviews, parseUploadResult, type ReviewRecord } from "@/lib/contracts";
 import { authorizeWorkspace, BodyLimitError, readBoundedJson } from "@/lib/server/security";
 
 const RESPONSE_LIMIT = 2 * 1024 * 1024;
@@ -161,7 +161,12 @@ export async function forwardRequest(
         }
         const value = await readBoundedJson(response, RESPONSE_LIMIT);
         try {
-          return upstreamFailure(422, response.headers.get("x-request-id"), false, parseFailureReviews(value));
+          const reviews = parseFailureReviews(value);
+          const reason = parseDeclineReason(value);
+          const requestId = response.headers.get("x-request-id");
+          return reason === null
+            ? upstreamFailure(422, requestId, false, reviews)
+            : errorResponse("analysis_declined", reason, 422, requestId, reviews);
         } catch {
           return errorResponse("invalid_response", "The analysis service returned an invalid review history.", 502);
         }

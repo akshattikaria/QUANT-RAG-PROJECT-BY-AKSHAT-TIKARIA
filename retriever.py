@@ -38,6 +38,13 @@ _MAX_MANIFEST_BYTES = 2_000_000
 _MAX_INDEX_BYTES = 16_000_000
 _MAX_DATASET_BYTES = 50_000_000
 _MAX_DATASETS = 128
+# Below this many named stocks, supply every dataset each one has. Prices and
+# fundamentals are small, and guessing between them loses answerable questions.
+_MAX_FULL_COVERAGE_TICKERS = 8
+_COMPANY_SUFFIXES = frozenset(
+    ["ag", "co", "company", "corp", "corporation", "group", "holdings", "inc"]
+    + ["incorporated", "limited", "llc", "ltd", "nv", "plc", "sa"]
+)
 _TOKEN = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*")
 _STOP_WORDS = frozenset(
     [
@@ -286,6 +293,42 @@ def _json_object(raw: bytes, label: str) -> dict[str, Any]:
     return result
 
 
+def _company_alias(name: str) -> str:
+    """Reduce a registered name such as ``Tesla, Inc.`` to what people call it."""
+    words = re.findall(r"[^\s,]+", name)
+    if words and words[0].lower() == "the":
+        words = words[1:]
+    while len(words) > 1 and words[-1].lower().replace(".", "") in _COMPANY_SUFFIXES:
+        words.pop()
+    alias = " ".join(words).removesuffix(".com").removesuffix(".")
+    return alias if len(alias) >= 3 else ""
+
+
+def _company_name(data: bytes, entry: dict[str, Any]) -> str:
+    """Read the optional company name from an already verified fundamentals file."""
+    if entry["kind"] != "financials" or entry["rows"] != 1:
+        return ""
+    if "shortName" not in {column["name"] for column in entry["columns"]}:
+        return ""
+    try:
+        table = pq.read_table(pa.BufferReader(data), columns=["shortName"])
+    except (pa.ArrowException, OSError) as exc:
+        raise RetrievalError(f"Cannot read the company name in {entry['file']}") from exc
+    name = table.column(0)[0].as_py()
+    return name if isinstance(name, str) and name.isprintable() and len(name) <= 128 else ""
+
+
+def _names_company(query: str, alias: str) -> bool:
+    """Match whole names, ignoring lowercase words that merely look like one.
+
+    ``Target`` is a company but ``target return`` is not, so lowercase only
+    counts when the person typed the entire question in lowercase.
+    """
+    flags = re.IGNORECASE if query == query.lower() else 0
+    pattern = re.escape(alias if not flags else alias.lower())
+    return bool(alias) and bool(re.search(rf"(?<!\w){pattern}(?!\w)", query, flags))
+
+
 def _dataset_document(entry: dict[str, Any]) -> Document:
     """Describe column types, units, temporal coverage and provenance."""
     columns = ", ".join(
@@ -382,7 +425,7 @@ def _validate_custom_metadata(entry: dict[str, Any], column_names: set[str]) -> 
         raise RetrievalError("Custom dataset has invalid date coverage") from exc
 
 
-def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
+def _manifest_documents(data_dir: Path) -> tuple[list[Document], str, dict[str, str]]:
     """Validate the manifest and every typed Parquet schema before retrieval."""
     manifest_bytes = _read_file(data_dir / "manifest.json", _MAX_MANIFEST_BYTES)
     manifest = _json_object(manifest_bytes, "manifest.json")
@@ -408,6 +451,7 @@ def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
     filenames: set[str] = set()
     identities: set[tuple[str, str]] = set()
     documents: list[Document] = []
+    companies: dict[str, str] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             raise RetrievalError("Every manifest dataset must be an object")
@@ -455,10 +499,12 @@ def _manifest_documents(data_dir: Path) -> tuple[list[Document], str]:
                 f"Source checksum mismatch for {filename}; ingest and rebuild the index"
             )
         _validate_parquet_metadata(data, entry)
+        if alias := _company_alias(_company_name(data, entry)):
+            companies[ticker] = alias
         filenames.add(filename)
         identities.add((ticker, kind))
         documents.append(_dataset_document({**entry, "fetched_at": entry_fetched_at}))
-    return documents, hashlib.sha256(manifest_bytes).hexdigest()
+    return documents, hashlib.sha256(manifest_bytes).hexdigest(), companies
 
 
 def _atomic_write(path: Path, content: bytes) -> None:
@@ -481,20 +527,26 @@ class SchemaRetriever:
     """Search validated financial schemas using an offline LangChain FAISS index."""
 
     def __init__(
-        self, store: FAISS, documents: list[Document], data_dir: Path, manifest_sha: str
+        self,
+        store: FAISS,
+        documents: list[Document],
+        data_dir: Path,
+        manifest_sha: str,
+        companies: dict[str, str],
     ) -> None:
         """Store validated retrieval state; use ``build`` or ``load`` to construct."""
         self._store = store
         self._documents = documents
         self.data_dir = data_dir
         self._manifest_sha = manifest_sha
+        self._companies = companies
         self.available_tickers = frozenset(str(doc.metadata["ticker"]) for doc in documents)
 
     @classmethod
     def build(cls, data_dir: Path, index_dir: Path) -> SchemaRetriever:
         """Build and atomically persist an index from validated source schemas."""
         data_dir, index_dir = Path(data_dir).resolve(), Path(index_dir).resolve()
-        documents, manifest_sha = _manifest_documents(data_dir)
+        documents, manifest_sha, companies = _manifest_documents(data_dir)
         embeddings = SchemaEmbeddings()
         store = FAISS.from_documents(
             documents, embeddings, distance_strategy=DistanceStrategy.MAX_INNER_PRODUCT
@@ -523,13 +575,13 @@ class SchemaRetriever:
             len(documents),
             sorted({d.metadata["ticker"] for d in documents}),
         )
-        return cls(store, documents, data_dir, manifest_sha)
+        return cls(store, documents, data_dir, manifest_sha, companies)
 
     @classmethod
     def load(cls, data_dir: Path, index_dir: Path) -> SchemaRetriever:
         """Load a local index, rejecting stale sources and damaged index artifacts."""
         data_dir, index_dir = Path(data_dir).resolve(), Path(index_dir).resolve()
-        documents, manifest_sha = _manifest_documents(data_dir)
+        documents, manifest_sha, companies = _manifest_documents(data_dir)
         metadata = _json_object(
             _read_file(index_dir / "metadata.json", _MAX_MANIFEST_BYTES),
             "index metadata",
@@ -577,7 +629,7 @@ class SchemaRetriever:
             distance_strategy=DistanceStrategy.MAX_INNER_PRODUCT,
         )
         LOGGER.info("Loaded verified schema index with %d documents", len(documents))
-        return cls(store, documents, data_dir, manifest_sha)
+        return cls(store, documents, data_dir, manifest_sha, companies)
 
     def _requested_tickers(self, query: str) -> set[str]:
         requested = {
@@ -615,6 +667,10 @@ class SchemaRetriever:
             )
         return requested
 
+    def _named_companies(self, query: str) -> set[str]:
+        """Find stocks mentioned by company name instead of by ticker."""
+        return {ticker for ticker, alias in self._companies.items() if _names_company(query, alias)}
+
     def retrieve(self, query: str, k: int = 4) -> list[Document]:
         """Retrieve context, restricted to explicit tickers and verified source files.
 
@@ -627,10 +683,11 @@ class SchemaRetriever:
         if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= _MAX_DATASETS:
             raise RetrievalError("Retrieval count must be between 1 and 128")
         # Catch a refresh or source mutation after this object was constructed.
-        _, current_manifest_sha = _manifest_documents(self.data_dir)
+        _, current_manifest_sha, _ = _manifest_documents(self.data_dir)
         if current_manifest_sha != self._manifest_sha:
             raise RetrievalError("Source manifest changed; rebuild and reload the index")
-        requested = self._requested_tickers(query)
+        tickers = self._requested_tickers(query)
+        requested = tickers | self._named_companies(query)
         ranked = self._store.similarity_search(query, k=len(self._documents))
         query_lower = query.lower()
         named_custom = {
@@ -658,12 +715,14 @@ class SchemaRetriever:
                 doc
                 for doc in ranked
                 if doc.metadata["ticker"] in requested
-                or (mentions_custom and doc.metadata["kind"] == "custom")
+                # A company name can also be an ordinary word in someone's own file.
+                or ((mentions_custom or not tickers) and doc.metadata["kind"] == "custom")
             ]
         required_files = set(named_custom)
         for ticker in requested:
-            required_files.add(
-                next(doc.metadata["file"] for doc in ranked if doc.metadata["ticker"] == ticker)
+            files = [doc.metadata["file"] for doc in ranked if doc.metadata["ticker"] == ticker]
+            required_files.update(
+                files if len(requested) <= _MAX_FULL_COVERAGE_TICKERS else files[:1]
             )
         if mentions_custom and not named_custom:
             custom = next((doc for doc in ranked if doc.metadata["kind"] == "custom"), None)

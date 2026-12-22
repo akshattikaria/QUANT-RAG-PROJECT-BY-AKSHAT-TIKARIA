@@ -115,6 +115,17 @@ def summarize(rows: list[dict[str, Any]]) -> str:
         ],
     )
 
+    declined = {
+        arm: [row for row in found if row["category"] == "refuse" and row.get("declined")]
+        for arm, found in arms.items()
+    }
+    lines += [
+        "Questions that should be declined and were, with a stated reason: "
+        + ", ".join(f"{ARM_NAMES[arm]} {len(found)}" for arm, found in declined.items())
+        + ".",
+        "",
+    ]
+
     if len(arms) == 2:
         left, right = (_by_question(arms[arm]) for arm in ("reviewed", "unreviewed"))
         shared = sorted(left.keys() & right.keys())

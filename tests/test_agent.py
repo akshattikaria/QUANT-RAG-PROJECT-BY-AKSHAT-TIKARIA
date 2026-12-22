@@ -17,7 +17,7 @@ import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage
 
-from agent import AgentError, QuantAgent
+from agent import AgentError, AnalysisDeclined, QuantAgent
 from reviewer import ReviewerAgent, ReviewRecord
 
 
@@ -582,3 +582,38 @@ def test_program_split_across_text_blocks_is_joined_exactly() -> None:
         "AAPL"
     )
     assert result.code == code
+
+
+def test_reviewed_decline_returns_its_reason_instead_of_a_number() -> None:
+    reason = "The data covers one year, so a five-year return cannot be calculated."
+    sandbox = ScriptedSandbox([StubExecution(True, json.dumps({"cannot_answer": reason}))])
+    agent = QuantAgent(
+        ScriptedModel(["print('decline')"]), StubRetriever(), sandbox, reviewer=approving_reviewer()
+    )
+    with pytest.raises(AnalysisDeclined) as declined:
+        agent.answer("AAPL five-year return")
+    assert declined.value.reason == reason
+    assert [review.decision for review in declined.value.reviews] == ["approved"]
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"cannot_answer": ""},
+        {"cannot_answer": 5},
+        {"cannot_answer": "x" * 501},
+        {"cannot_answer": "hidden\x00text"},
+        {"cannot_answer": "No data", "value": 1.0},
+    ],
+)
+def test_malformed_declines_are_repaired_not_shown(output: dict[str, Any]) -> None:
+    sandbox = ScriptedSandbox(
+        [StubExecution(True, json.dumps(output)), StubExecution(True, valid_output())]
+    )
+    agent = QuantAgent(
+        ScriptedModel(["print('bad')", "print('good')"]),
+        StubRetriever(),
+        sandbox,
+        reviewer=approving_reviewer(),
+    )
+    assert agent.answer("AAPL").attempts == 2

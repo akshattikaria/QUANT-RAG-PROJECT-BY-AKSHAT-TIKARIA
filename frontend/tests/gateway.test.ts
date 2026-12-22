@@ -379,3 +379,20 @@ test("invalid uploaded dataset metadata is rejected before reaching the browser"
   t.mock.method(globalThis, "fetch", async () => Response.json({ ...uploadResult, dataset: { ...uploadResult.dataset, rows: -5 } }));
   assert.equal((await UPLOAD(uploadRequest())).status, 502);
 });
+
+test("a declined question shows its reason, and a malformed one shows nothing", async (t) => {
+  configure(t);
+  const reason = "The data covers one year, so a five-year return cannot be calculated.";
+  let message: unknown = reason;
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    error: { code: "analysis_declined", message, hidden: token }, reviews: analysis.reviews,
+  }, { status: 422, headers: { "X-Request-ID": analysis.request_id } }));
+  const response = await POST(browserRequest());
+  const payload = await response.json();
+  assert.equal(response.status, 422);
+  assert.equal(payload.error.code, "analysis_declined");
+  assert.equal(payload.error.message, reason);
+  assert.equal(JSON.stringify(payload).includes(token), false);
+  message = "x".repeat(501);
+  assert.equal((await POST(browserRequest())).status, 502);
+});

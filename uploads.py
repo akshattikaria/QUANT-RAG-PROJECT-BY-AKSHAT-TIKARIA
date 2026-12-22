@@ -399,7 +399,7 @@ class UploadStore:
         manifest = base.data_dir / "manifest.json"
         try:
             if manifest.exists() or manifest.is_symlink():
-                documents, _ = _manifest_documents(base.data_dir)
+                documents, _, _ = _manifest_documents(base.data_dir)
                 sources.extend((base.data_dir, dict(doc.metadata)) for doc in documents)
             elif (
                 any(base.data_dir.glob("*.parquet")) or (base.index_dir / "metadata.json").exists()
@@ -466,7 +466,7 @@ class UploadStore:
             sources = self._sources()
             managed = [entry for _, entry in sources if entry["kind"] != "custom"]
             try:
-                documents, _ = _manifest_documents(self.snapshot_settings().data_dir)
+                documents, _, _ = _manifest_documents(self.snapshot_settings().data_dir)
             except RetrievalError as exc:
                 raise UploadError("The active upload version failed validation.") from exc
             published = [

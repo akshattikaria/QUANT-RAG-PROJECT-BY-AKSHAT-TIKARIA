@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from agent import QuantAgent
+from agent import AnalysisDeclined, QuantAgent
 from config import Settings, create_llm, create_reviewer_llm
 from data_ingestion import DEFAULT_TICKERS, ingest_data
 from retriever import SchemaRetriever
@@ -153,6 +153,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except (KeyboardInterrupt, BrokenPipeError):
         return 130
+    except AnalysisDeclined as exc:
+        print(f"Cannot answer from the available data: {exc.reason}", file=sys.stderr)
+        return 1
     except Exception as exc:
         # SDK exception strings may contain request details: keep this diagnostic typed.
         LOGGER.error("Command %s failed (%s)", arguments.command, type(exc).__name__)
