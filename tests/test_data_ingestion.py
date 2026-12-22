@@ -42,6 +42,16 @@ def test_normalize_preserves_trading_dates_and_adjusted_prices() -> None:
     assert frame["Volume"].dtype == np.dtype("int64")
 
 
+def test_normalize_accepts_yfinance_index_named_date() -> None:
+    """yfinance names its index ``Date``, which must not collide with the new column."""
+    source = validation_prices().rename_axis("Date").iloc[::-1]
+    frame = ingestion._normalize_prices(source, "TEST")
+    assert frame["Date"].is_monotonic_increasing
+    assert frame["Date"].iloc[0] == pd.Timestamp("2025-01-02")
+    assert frame.index.equals(pd.RangeIndex(len(source)))
+    assert list(frame.columns) == ["Date", *ingestion.PRICE_COLUMNS]
+
+
 @pytest.mark.parametrize(
     "invalid", ["empty", "missing_column", "nan", "duplicate", "bad_volume", "bad_high", "bad_date"]
 )

@@ -120,6 +120,7 @@ def _normalize_prices(frame: pd.DataFrame, ticker: str) -> pd.DataFrame:
         result[column] = result[column].astype("float64")
     # Preserve the exchange's local trading date; UTC conversion can change it.
     dates = frame.index.tz_localize(None).normalize().astype("datetime64[ns]")
+    result = result.reset_index(drop=True)
     result.insert(0, "Date", dates)
     result = result.sort_values("Date").reset_index(drop=True)
     if result["Date"].duplicated().any():
