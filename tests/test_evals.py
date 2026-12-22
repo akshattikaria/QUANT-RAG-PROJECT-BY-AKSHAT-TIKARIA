@@ -293,3 +293,43 @@ def test_report_separates_outages_and_averages_repeats() -> None:
     assert "1 runs failed because a service was unavailable" in text
     assert "+50.0 points" in text
     assert "It rejected 2 programs. Run afterwards, 1 of them gave the correct answer" in text
+
+
+def test_rate_limits_pause_slow_down_and_retry(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class SyntheticRateLimitError(Exception):
+        pass
+
+    class LimitedOnce:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def invoke(self, input: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                raise SyntheticRateLimitError
+            return program(30)
+
+    pauses: list[float] = []
+    monkeypatch.setattr(run, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(run.Settings, "load", lambda: settings)
+    limited = LimitedOnce()
+    monkeypatch.setattr(run, "create_llm", lambda _: limited)
+    monkeypatch.setattr(
+        run, "create_reviewer_llm", lambda _: FakeListChatModel(responses=["not json"])
+    )
+    monkeypatch.setattr(
+        run, "create_sandbox", lambda active: SubprocessSandbox(active.data_dir, 20)
+    )
+    monkeypatch.setattr(run, "RATE_LIMIT_PAUSE_SECONDS", 0.25)
+    real_sleep = run.time.sleep
+    monkeypatch.setattr(run.time, "sleep", lambda s: (pauses.append(s), real_sleep(min(s, 0.02))))
+    command = ["live", "--ids", "p01", "--repeats", "1", "--rpm", "6000", "--confirm-spend"]
+    assert run.main(command) == 0
+    assert 0.25 in pauses
+    path = tmp_path / "results/latest/runs.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["outcome"] for row in rows] == ["no_answer", "correct"]
+    assert rows[0]["review_failure"]["text"] == "not json"
+    assert rows[0]["review_failure"]["reason"].startswith("JSONDecodeError")

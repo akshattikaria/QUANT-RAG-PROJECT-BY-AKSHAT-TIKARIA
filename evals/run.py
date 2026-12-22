@@ -27,11 +27,12 @@ from evals.questions import FILES_DIR, QUESTIONS, UPLOAD_FILES, Question, Refere
 from evals.report import summarize
 from main import create_sandbox
 from retriever import RetrievalError, SchemaRetriever
-from reviewer import REVIEWER_PROMPT, ReviewerAgent, ReviewRecord
+from reviewer import REVIEWER_PROMPT, ReviewerAgent, ReviewerError, ReviewRecord
 from sandbox import ExecutionBackend
 from uploads import UploadStore
 
 RESULTS_DIR = PROJECT_ROOT / "evals" / "results"
+RATE_LIMIT_PAUSE_SECONDS = 60
 ARMS = ("reviewed", "unreviewed")
 # Standard paid price per million tokens for gemini-3.5-flash-lite, checked 2026-12-22.
 INPUT_PRICE, OUTPUT_PRICE = 0.30, 2.50
@@ -43,14 +44,33 @@ def cost(input_tokens: int, output_tokens: int) -> float:
 
 
 @dataclass
+class Pacer:
+    """Space out model calls, keeping the waiting time out of measured latency."""
+
+    interval: float = 0.0
+    waited: float = 0.0
+    _next: float = 0.0
+
+    def wait(self) -> None:
+        delay = max(0.0, self._next - time.monotonic())
+        if delay:
+            time.sleep(delay)
+            self.waited += delay
+        self._next = time.monotonic() + self.interval
+
+
+@dataclass
 class RecordingModel:
     """Measure each model call without changing its input or output."""
 
     model: Any
     role: str
+    pacer: Pacer = field(default_factory=Pacer)
+    last_text: str = ""
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     def invoke(self, input: Sequence[BaseMessage]) -> Any:
+        self.pacer.wait()
         started = time.monotonic()
         call: dict[str, Any] = {"role": self.role, "input": 0, "output": 0, "error": None}
         self.calls.append(call)
@@ -61,6 +81,7 @@ class RecordingModel:
             raise
         finally:
             call["seconds"] = round(time.monotonic() - started, 3)
+        self.last_text = str(getattr(response, "content", response))
         usage = getattr(response, "usage_metadata", None) or {}
         call["input"] = int(usage.get("input_tokens", 0))
         call["output"] = int(usage.get("output_tokens", 0))
@@ -70,14 +91,23 @@ class RecordingModel:
 class RecordingReviewer(ReviewerAgent):
     """Keep reviewed programs so rejected ones can be checked afterwards."""
 
-    def __init__(self, llm: Any) -> None:
+    def __init__(self, llm: RecordingModel) -> None:
         super().__init__(llm)
+        self.recording = llm
+        self.failure: dict[str, str] | None = None
         self.reviewed: list[tuple[ReviewRecord, str, list[dict[str, Any]]]] = []
 
     def review(
         self, query: str, code: str, context: list[dict[str, Any]], *, attempt: int
     ) -> ReviewRecord:
-        record = super().review(query, code, context, attempt=attempt)
+        try:
+            record = super().review(query, code, context, attempt=attempt)
+        except ReviewerError as exc:
+            self.failure = {
+                "reason": f"{type(exc.__cause__).__name__}: {exc.__cause__}"[:500],
+                "text": self.recording.last_text[:4000],
+            }
+            raise
         self.reviewed.append((record, code, context))
         return record
 
@@ -137,10 +167,12 @@ def run_question(
     retriever: SchemaRetriever,
     sandbox: ExecutionBackend,
     max_attempts: int,
+    pacer: Pacer | None = None,
 ) -> dict[str, Any]:
     """Ask once and grade the result, separating service failures from wrong answers."""
-    recording_writer = RecordingModel(writer, "writer")
-    recording_reviewer = RecordingModel(reviewer_model, "reviewer")
+    pacer = pacer or Pacer()
+    recording_writer = RecordingModel(writer, "writer", pacer)
+    recording_reviewer = RecordingModel(reviewer_model, "reviewer", pacer)
     reviewer: ReviewerAgent = (
         RecordingReviewer(recording_reviewer) if arm == "reviewed" else ApprovingReviewer()
     )
@@ -152,7 +184,7 @@ def run_question(
         "question": text,
         "expected": question.answer(reference) if question.answer else None,
     }
-    started = time.monotonic()
+    waited, started = pacer.waited, time.monotonic()
     try:
         result = QuantAgent(
             recording_writer, retriever, sandbox, max_attempts, reviewer=reviewer
@@ -172,10 +204,11 @@ def run_question(
         else:
             row["outcome"] = "correct" if question.answer is None else "no_answer"
         row["error"] = str(exc)[:1000]
-    row["seconds"] = round(time.monotonic() - started, 3)
+    row["seconds"] = round(time.monotonic() - started - (pacer.waited - waited), 3)
     row["calls"] = recording_writer.calls + recording_reviewer.calls
     row["cost"] = sum(cost(call["input"], call["output"]) for call in row["calls"])
     if isinstance(reviewer, RecordingReviewer):
+        row["review_failure"] = reviewer.failure
         row["reviews"] = [
             record.to_dict()
             | (
@@ -302,6 +335,10 @@ def _completed(path: Path) -> dict[tuple[str, str, int], dict[str, Any]]:
     return rows
 
 
+def _rate_limited(row: dict[str, Any]) -> bool:
+    return any("RateLimit" in (call["error"] or "") for call in row["calls"])
+
+
 def live(settings: Settings, arguments: argparse.Namespace) -> int:
     """Run real Gemini calls, starting no new question once the cost limit is reached."""
     if not arguments.confirm_spend:
@@ -319,6 +356,7 @@ def live(settings: Settings, arguments: argparse.Namespace) -> int:
     reference = Reference(settings.data_dir)
     writer, reviewer_model = create_llm(settings), create_reviewer_llm(settings)
     service_errors = 0
+    pacer = Pacer(60 / arguments.rpm)
     with workspace(settings) as active, path.open("a", encoding="utf-8") as output:
         retriever = SchemaRetriever.load(active.data_dir, active.index_dir)
         sandbox = create_sandbox(active)
@@ -331,16 +369,26 @@ def live(settings: Settings, arguments: argparse.Namespace) -> int:
                     if spent >= arguments.max_cost:
                         print(f"Stopped at the ${arguments.max_cost:.2f} limit.", file=sys.stderr)
                         return 3
-                    row = run_question(
-                        question,
-                        reference,
-                        arm=arm,
-                        writer=writer,
-                        reviewer_model=reviewer_model,
-                        retriever=retriever,
-                        sandbox=sandbox,
-                        max_attempts=settings.max_attempts,
-                    ) | {
+                    for _ in range(3):
+                        row = run_question(
+                            question,
+                            reference,
+                            arm=arm,
+                            writer=writer,
+                            reviewer_model=reviewer_model,
+                            retriever=retriever,
+                            sandbox=sandbox,
+                            max_attempts=settings.max_attempts,
+                            pacer=pacer,
+                        )
+                        spent += row["cost"]
+                        if not _rate_limited(row):
+                            break
+                        # Per-minute quotas reset within a minute; then go slower.
+                        pacer.interval *= 1.5
+                        print(f"Rate limited; now {60 / pacer.interval:.0f} calls per minute")
+                        time.sleep(RATE_LIMIT_PAUSE_SECONDS)
+                    row |= {
                         "repeat": repeat,
                         "model": settings.model,
                         "reviewer_model": settings.reviewer_model,
@@ -348,8 +396,9 @@ def live(settings: Settings, arguments: argparse.Namespace) -> int:
                     }
                     output.write(json.dumps(row) + "\n")
                     output.flush()
-                    spent += row["cost"]
-                    print(f"{repeat} {question.id} {arm}: {row['outcome']} (${spent:.4f})")
+                    print(
+                        f"{repeat} {question.id} {arm}: {row['outcome']} (${spent:.4f})", flush=True
+                    )
                     # Repeated outages would only burn quota; resume later instead.
                     failed = row["outcome"] == "service_error"
                     service_errors = service_errors + 1 if failed else 0
@@ -380,10 +429,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--ids", nargs="+", help="limit to these question ids")
     parser.add_argument("--max-cost", type=float, default=2.0, help="stop at this many USD")
+    parser.add_argument("--rpm", type=float, default=15, help="most model calls per minute")
     parser.add_argument("--confirm-spend", action="store_true", help="allow Gemini calls")
     arguments = parser.parse_args(argv)
-    if arguments.repeats < 1 or Path(arguments.name).name != arguments.name:
-        parser.error("--repeats must be positive and --name must be a plain folder name")
+    if arguments.repeats < 1 or arguments.rpm <= 0 or Path(arguments.name).name != arguments.name:
+        parser.error("--repeats and --rpm must be positive and --name must be a plain folder name")
     if arguments.command == "report":
         return show_report(arguments.name)
     settings = Settings.load()
