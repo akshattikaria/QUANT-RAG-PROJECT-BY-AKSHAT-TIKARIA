@@ -146,6 +146,7 @@ class FixtureService:
                     "display_name": filename,
                     "upload_id": "protocol-fixture",
                 },
+                "columns": [{"name": "Revenue", "type": "number", "note": None}],
                 "warnings": [],
                 "ready": True,
             }

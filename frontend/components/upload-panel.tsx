@@ -90,6 +90,11 @@ export function UploadPanel({ disabled, onBusyChange, onUploaded, onAsk }: {
       <Icon name="check" size={18}/>
       <div><strong>{completed.dataset.display_name}</strong><p>{completed.dataset.rows.toLocaleString("en-US")} rows ready to explore.</p>
         {completed.warnings.map((warning) => <p key={warning} className="upload-warning">{warning}</p>)}
+        <details className="column-details"><summary>How we read your columns<Icon name="chevron" size={13}/></summary>
+          <ul>{completed.columns.map((column) => <li key={column.name}>
+            <span>{column.name}</span><em>{column.type}</em>{column.note && <small>{column.note}</small>}
+          </li>)}</ul>
+        </details>
       </div>
       <button type="button" disabled={disabled || uploading} onClick={() => onAsk(completed.dataset.display_name ?? "my uploaded file")}>
         Ask about this file<Icon name="arrow" size={14}/>

@@ -92,11 +92,11 @@ field named `file`. Importing a file does not call the language model.
 | Limit or format | Behavior |
 | --- | --- |
 | File size | At most 4 MiB; the API also bounds the multipart envelope |
-| Supported formats | UTF-8 CSV, `.xlsx`, and legacy `.xls` |
+| Supported formats | CSV (UTF-8, or Windows/UTF-16 text from Excel), `.xlsx`, and legacy `.xls` |
 | Table size | At most 100,000 data rows, 128 columns, and 1,000,000 data cells |
 | Required content | Unique nonempty column headers and at least one numeric column |
 | Excel worksheets | Only the first worksheet is imported; additional sheets produce a warning |
-| Excel formulas | `.xlsx` formulas are rejected; `.xls` stored values are read without recalculation |
+| Excel formulas | The last saved results are read without recalculation; a workbook with none is rejected |
 | Expanded `.xlsx` archive | At most 50 MiB; macros, external workbook links, and encrypted entries are rejected |
 | Active dataset size | At most 64 MiB of combined Parquet data and 128 datasets |
 | Retained workspace | At most 512 MiB and 32 version directories |

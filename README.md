@@ -66,11 +66,24 @@ service. The deployment guide describes this boundary and alternatives.
 
 ### Analyze your own financial files
 
-Upload one UTF-8 `.csv`, `.xlsx`, or `.xls` file at a time, up to **4 MiB**. Include
-a header row and at least one numeric column, such as `Revenue` or `Amount`.
-Excel imports the first worksheet; export other sheets separately. For `.xlsx`,
-replace formulas with calculated values before uploading. Legacy `.xls` imports
-stored values without recalculating formulas. Empty cells remain missing values.
+Upload one `.csv`, `.xlsx`, or `.xls` file at a time, up to **4 MiB**. Include at
+least one numeric column, such as `Revenue` or `Amount`. Excel imports the first
+worksheet; export other sheets separately. Real spreadsheets are messy, so the import
+understands:
+
+| In your file | How it is read |
+| --- | --- |
+| `$1,200.50`, `₹1,20,000`, `1.234,56 €`, `(300)` | Numbers; parentheses mean negative |
+| `12%` | A fraction, 0.12 |
+| `31/01/2026`, `31 Jan 2026`, `Jan 31, 2026` | Dates |
+| `N/A`, `-`, empty cells | Missing in numeric and date columns, never zero |
+| Report titles above the column names | Skipped |
+| A last row labeled Total | Left out only if it equals the sum of the rows above |
+| Excel formulas | The results Excel last saved; nothing is recalculated |
+
+The app shows how it read every column. **It does not guess:** if every date could be
+day/month or month/day, currencies are mixed, or one cell is not a number, that column
+stays text and the app says why.
 
 The API converts accepted files into typed Parquet, records their schemas and
 checksums, and publishes a new FAISS index containing the uploads alongside any
@@ -79,8 +92,7 @@ start with uploads alone: importing a file needs neither Yahoo access nor a
 Gemini key, although asking a live question still requires `GOOGLE_API_KEY`.
 After upload, try a question such as “What is the total Revenue in budget.csv?”
 
-Use ISO dates such as `2026-01-31` in a `Date` column when date-based analysis is
-needed. If no unambiguous date column is recognized, the upload snapshot date is
+Dates such as `2026-01-31` are always unambiguous. If no date column is recognized, the upload snapshot date is
 used for result provenance; it is not presented as a market observation date.
 
 Files belong to one shared trusted workspace. Anyone with its access credentials

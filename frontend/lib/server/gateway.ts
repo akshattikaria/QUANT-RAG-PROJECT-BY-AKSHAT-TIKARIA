@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { parseAnalysisResult, parseDatasets, parseDeclineReason, parseFailureReviews, parseUploadResult, type ReviewRecord } from "@/lib/contracts";
+import { parseAnalysisResult, parseDatasets, parseDeclineReason, parseFailureReviews, parseUploadRejection, parseUploadResult, type ReviewRecord } from "@/lib/contracts";
 import { authorizeWorkspace, BodyLimitError, readBoundedJson } from "@/lib/server/security";
 
 const RESPONSE_LIMIT = 2 * 1024 * 1024;
@@ -87,7 +87,7 @@ function upstreamFailure(status: number, requestId: string | null, upload: boole
     return errorResponse(
       upload ? "invalid_upload" : "analysis_failed",
       upload
-        ? "This file could not be prepared. Use a CSV or Excel file with column headers and numeric data; remove formulas and check its size and layout."
+        ? "This file could not be prepared. Use a CSV or Excel file with column headers and numeric data and check its size and layout."
         : "The analysis could not produce a valid result. Refine the question or check the available datasets.",
       422,
       requestId,
@@ -171,7 +171,13 @@ export async function forwardRequest(
           return errorResponse("invalid_response", "The analysis service returned an invalid review history.", 502);
         }
       }
-      await response.body?.cancel();
+      if (operation === "uploads" && response.status === 422 &&
+          /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
+        const reason = parseUploadRejection(await readBoundedJson(response, RESPONSE_LIMIT));
+        if (reason) return errorResponse("invalid_upload", reason, 422, response.headers.get("x-request-id"));
+      } else {
+        await response.body?.cancel();
+      }
       return upstreamFailure(response.status, response.headers.get("x-request-id"), operation === "uploads");
     }
     const contentType = response.headers.get("content-type") ?? "";

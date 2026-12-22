@@ -250,6 +250,7 @@ const uploadResult = {
     display_name: "quarterly revenue.csv",
     upload_id: "1234567890abcdef1234567890abcdef",
   },
+  columns: [{ name: "Revenue", type: "number", note: '"$1,200" was read as 1200' }],
   warnings: [],
   ready: true,
 };
@@ -395,4 +396,18 @@ test("a declined question shows its reason, and a malformed one shows nothing", 
   assert.equal(JSON.stringify(payload).includes(token), false);
   message = "x".repeat(501);
   assert.equal((await POST(browserRequest())).status, 502);
+});
+
+test("a rejected file shows its specific reason but never other backend details", async (t) => {
+  configure(t);
+  let error: Record<string, unknown> = { code: "invalid_upload", message: "Data row 2 has 1 instead of 2.", traceback: token };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error, hidden: token }, { status: 422 }));
+  const rejected = await UPLOAD(uploadRequest());
+  const payload = await rejected.json();
+  assert.equal(rejected.status, 422);
+  assert.equal(payload.error.message, "Data row 2 has 1 instead of 2.");
+  assert.equal(JSON.stringify(payload).includes(token), false);
+  error = { code: "internal", message: token };
+  const generic = await (await UPLOAD(uploadRequest())).json();
+  assert.match(generic.error.message, /could not be prepared/);
 });

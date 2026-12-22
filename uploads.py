@@ -12,7 +12,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 import os
 import re
 import shutil
@@ -20,10 +19,12 @@ import tempfile
 import time
 import unicodedata
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
-from dataclasses import replace
-from datetime import UTC, date, datetime
+from contextlib import closing, contextmanager
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -32,6 +33,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from column_types import UploadError, parse_date, parse_number, type_table
 from config import Settings
 from retriever import RetrievalError, SchemaRetriever, _manifest_documents, _read_file
 
@@ -48,13 +50,7 @@ MAX_VERSIONS = 32
 # that was superseded this long ago.
 REFRESH_RETENTION_SECONDS = 3600
 _REFRESH_MARKER = "managed-refresh"
-_NUMERIC = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z")
-_INTEGER = re.compile(r"[+-]?\d+\Z")
-_DATE_COLUMNS = {"date", "datetime", "timestamp", "asof", "tradedate", "transactiondate"}
-
-
-class UploadError(ValueError):
-    """A deliberately safe, user-facing file validation or workspace error."""
+_MAX_TITLE_ROWS = 10
 
 
 class UploadBusy(UploadError):
@@ -74,31 +70,72 @@ def _display_name(filename: str) -> str:
     return name
 
 
-def _table_rows(rows: Iterator[Sequence[Any]]) -> tuple[pd.DataFrame, list[str]]:
-    """Validate table shape before constructing a bounded DataFrame."""
-    try:
-        raw_header = next(rows)
-    except StopIteration:
-        raise UploadError("The file is empty. Include a header row and financial data.") from None
-    if not 1 <= len(raw_header) <= MAX_COLUMNS:
+def _blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _header_row(rows: Iterator[Sequence[Any]]) -> tuple[list[Any], int, Iterator[Sequence[Any]]]:
+    """Skip report titles above the table: early rows that fill at most one cell."""
+    early = list(islice(rows, _MAX_TITLE_ROWS + 1))
+    if any(len(row) > MAX_COLUMNS for row in early):
         raise UploadLimitError(f"Files must contain between 1 and {MAX_COLUMNS} columns.")
-    header = [str(value).strip() if value is not None else "" for value in raw_header]
-    if any(not name or len(name) > 256 or "\x00" in name for name in header):
+    filled = [sum(not _blank(item) for item in row) for row in early]
+    if not any(filled):
+        raise UploadError("The file is empty. Include a header row and financial data.")
+    # An unnamed first column beside one named column is a header, not a title.
+    start = next(
+        (
+            position
+            for position, row in enumerate(early)
+            if filled[position] > 1 or (filled[position] == 1 and len(row) == 2 and _blank(row[0]))
+        ),
+        None,
+    )
+    if start is None:
+        start = next(position for position, count in enumerate(filled) if count)
+    header = list(early[start])
+    values = [item for item in header if not _blank(item)]
+    if start and all(
+        parse_number(item) or parse_date(item) or parse_date(item, day_first=True)
+        for item in values
+    ):
+        raise UploadError("The column names could not be found. Put them directly above the data.")
+    return header, sum(count > 0 for count in filled[:start]), chain(early[start + 1 :], rows)
+
+
+def _table_rows(
+    rows: Iterator[Sequence[Any]], *, pad: bool = False
+) -> tuple[pd.DataFrame, list[str]]:
+    """Validate table shape before constructing a bounded DataFrame."""
+    raw_header, titles, rows = _header_row(rows)
+    while raw_header and _blank(raw_header[-1]):
+        raw_header.pop()
+    # Line breaks inside header cells are common in Excel and hard to refer to.
+    header = [" ".join(str(value).split()) if value is not None else "" for value in raw_header]
+    unnamed = {position for position, name in enumerate(header) if not name}
+    header = [name or f"Column {position}" for position, name in enumerate(header, start=1)]
+    if any(len(name) > 256 or "\x00" in name for name in header):
         raise UploadError("Every column needs a nonempty header of at most 256 characters.")
     if len(set(header)) != len(header):
         raise UploadError("Column headers must be unique after trimming spaces.")
     values: list[list[Any]] = []
     empty_rows = 0
-    for row_number, row in enumerate(rows, start=1):
+    for row_number, source in enumerate(rows, start=1):
         if row_number > MAX_ROWS or row_number * len(header) > MAX_CELLS:
             raise UploadLimitError("Files are limited to 100,000 rows and 1,000,000 data cells.")
-        if not row or all(item is None or item == "" for item in row):
+        row = list(source)
+        if all(item is None or item == "" for item in row):
             empty_rows += 1
             continue
+        while len(row) > len(header) and _blank(row[-1]):
+            row.pop()
+        if pad:
+            row.extend([None] * (len(header) - len(row)))
         if len(row) != len(header):
-            raise UploadError("Every data row must have the same number of fields as the header.")
-        if len(values) >= MAX_ROWS or (len(values) + 1) * len(header) > MAX_CELLS:
-            raise UploadLimitError("Files are limited to 100,000 rows and 1,000,000 data cells.")
+            raise UploadError(
+                "Every data row must have the same number of fields as the header. "
+                f"Data row {row_number} has {len(row)} instead of {len(header)}."
+            )
         cleaned: list[Any] = []
         for item in row:
             if isinstance(item, str):
@@ -113,34 +150,83 @@ def _table_rows(rows: Iterator[Sequence[Any]]) -> tuple[pd.DataFrame, list[str]]
         raise UploadError(
             "The file has no data rows. Include at least one numeric financial column."
         )
-    warnings = [f"Ignored {empty_rows} completely empty rows."] if empty_rows else []
-    # Infer types only in _typed_frame. Eager NumPy inference turns integer
+    # Infer types only in type_table. Eager NumPy inference turns integer
     # columns containing blanks into floats, losing precision and null masks.
-    return pd.DataFrame(values, columns=header, dtype=object), warnings
+    frame = pd.DataFrame(values, columns=header, dtype=object)
+    empty = [header[position] for position in unnamed if frame[header[position]].isna().all()]
+    frame = frame.drop(columns=empty)
+    warnings = []
+    if titles:
+        warnings.append(f"Skipped {titles} title row(s) above the column names.")
+    if empty_rows:
+        warnings.append(f"Ignored {empty_rows} completely empty rows.")
+    if named := [header[position] for position in sorted(unnamed) if header[position] not in empty]:
+        warnings.append(f"Columns without a name were called {', '.join(named[:5])}.")
+    return frame, warnings
 
 
-def _csv_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
-    """Read UTF-8 CSV with a bounded, explicit rectangular table contract."""
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise UploadError("Save CSV files as UTF-8, or upload an Excel workbook instead.") from None
-    try:
+def _decode(content: bytes) -> tuple[str, list[str]]:
+    """Read UTF-8 first, then the two encodings Excel itself writes."""
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings = ["utf-16"]
+    else:
+        encodings = ["utf-8-sig", "cp1252"]
+    for encoding in encodings:
         try:
-            dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
+            text = content.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if encoding == "cp1252":
+            return text, [
+                "This file isn’t UTF-8, so it was read as Windows text. "
+                "Check any accented letters or symbols."
+            ]
+        return text, []
+    raise UploadError("Save CSV files as UTF-8, or upload an Excel workbook instead.")
+
+
+def _delimiter(text: str) -> str:
+    """Pick the separator that splits the first rows most consistently."""
+    lines = text.splitlines(keepends=True)[:60]
+
+    def score(delimiter: str) -> tuple[float, int]:
+        try:
+            widths = [len(row) for row in csv.reader(lines, delimiter=delimiter) if any(row)]
         except csv.Error:
-            dialect = csv.excel
-        return _table_rows(iter(csv.reader(io.StringIO(text), dialect=dialect, strict=True)))
+            return 0.0, 0
+        width, count = Counter(widths).most_common(1)[0] if widths else (0, 0)
+        return (count / len(widths), width) if width > 1 else (0.0, 0)
+
+    best = max(",;\t|", key=score)
+    return best if score(best)[1] else ","
+
+
+def _csv_frame(content: bytes) -> tuple[pd.DataFrame, list[str], bool]:
+    """Read CSV text with a bounded, explicit rectangular table contract."""
+    text, warnings = _decode(content)
+    delimiter = _delimiter(text)
+    try:
+        frame, notes = _table_rows(
+            iter(csv.reader(io.StringIO(text), delimiter=delimiter, strict=True))
+        )
     except csv.Error:
         raise UploadError(
             "The CSV could not be read. Check its delimiters and quoted fields."
         ) from None
+    return frame, warnings + notes, delimiter == ";"
 
 
-def _xlsx_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
-    """Read only a bounded first worksheet; never evaluate formulas or external links."""
+def _open_xlsx(content: bytes, *, saved_results: bool) -> Any:
+    """Open formulas or their last saved results; nothing is ever recalculated."""
     from openpyxl import load_workbook
 
+    return load_workbook(
+        io.BytesIO(content), read_only=True, data_only=saved_results, keep_links=False
+    )
+
+
+def _xlsx_frame(content: bytes) -> tuple[pd.DataFrame, list[str], bool]:
+    """Read only a bounded first worksheet; never evaluate formulas or external links."""
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             members = archive.infolist()
@@ -151,46 +237,51 @@ def _xlsx_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
                 raise UploadError("Remove macros and external workbook links before uploading.")
             if any(item.flag_bits & 1 for item in members):
                 raise UploadError("Password-protected Excel files are not supported.")
-        workbook = load_workbook(
-            io.BytesIO(content), read_only=True, data_only=False, keep_links=False
-        )
-        try:
+        with (
+            closing(_open_xlsx(content, saved_results=False)) as workbook,
+            closing(_open_xlsx(content, saved_results=True)) as results,
+        ):
             if not workbook.worksheets:
                 raise UploadError("The workbook contains no worksheets.")
-            sheet = workbook.worksheets[0]
+            sheet, saved = workbook.worksheets[0], results.worksheets[0]
             if (sheet.max_row or 0) > MAX_ROWS + 1 or (sheet.max_column or 0) > MAX_COLUMNS:
                 raise UploadLimitError("Excel sheets are limited to 100,000 rows and 128 columns.")
             # Do not trust worksheet dimensions to truncate data. The streaming
             # table reader enforces physical row/cell bounds, including gaps.
             sheet.reset_dimensions()
+            saved.reset_dimensions()
+            formulas = blanks = 0
 
             def rows() -> Iterator[list[Any]]:
-                width: int | None = None
-                for row in sheet.iter_rows():
+                nonlocal formulas, blanks
+                for row, stored in zip(sheet.iter_rows(), saved.iter_rows(), strict=True):
                     if len(row) > MAX_COLUMNS:
                         raise UploadLimitError("Excel sheets are limited to 128 columns.")
-                    if any(cell.data_type == "f" for cell in row):
-                        raise UploadError(
-                            "Excel formulas are not accepted. "
-                            "Save calculated values and upload again."
-                        )
-                    if any(cell.data_type == "e" for cell in row):
+                    if any(cell.data_type == "e" for cell in stored):
                         raise UploadError("Resolve Excel error cells before uploading.")
-                    values = [cell.value for cell in row]
-                    if width is None:
-                        width = len(values)
-                    # Read-only Excel omits trailing empty cells in each row.
-                    # Preserve them as nulls instead of rejecting ordinary sheets.
-                    yield values + [None] * max(0, width - len(values))
+                    for cell, result in zip(row, stored, strict=True):
+                        if cell.data_type == "f":
+                            formulas += 1
+                            blanks += result.value is None
+                    yield [cell.value for cell in stored]
 
-            frame, warnings = _table_rows(rows())
+            # Read-only Excel omits trailing empty cells, so short rows are padded.
+            frame, warnings = _table_rows(rows(), pad=True)
+            if formulas and blanks == formulas:
+                raise UploadError(
+                    "This workbook's formulas have no saved results. "
+                    "Open it in Excel, save it, and upload it again."
+                )
+            if formulas:
+                warnings.append(
+                    f"Used the results Excel last saved for {formulas} formula cell(s)"
+                    + (f"; {blanks} had none and were read as blank." if blanks else ".")
+                )
             if len(workbook.worksheets) > 1:
                 warnings.append(
                     "Only the first worksheet was imported. Export other sheets separately."
                 )
-            return frame, warnings
-        finally:
-            workbook.close()
+            return frame, warnings, False
     except UploadError:
         raise
     except Exception as exc:
@@ -199,7 +290,7 @@ def _xlsx_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
         ) from exc
 
 
-def _xls_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
+def _xls_frame(content: bytes) -> tuple[pd.DataFrame, list[str], bool]:
     """Read legacy Excel stored values without recalculating formulas or fetching links."""
     import xlrd
 
@@ -236,7 +327,7 @@ def _xls_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
                 warnings.append(
                     "Only the first worksheet was imported. Export other sheets separately."
                 )
-            return frame, warnings
+            return frame, warnings, False
         finally:
             workbook.release_resources()
     except UploadError:
@@ -245,85 +336,6 @@ def _xls_frame(content: bytes) -> tuple[pd.DataFrame, list[str]]:
         raise UploadError(
             "The Excel workbook could not be read. Save it as a valid .xls or .xlsx file."
         ) from exc
-
-
-def _typed_frame(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str | None], list[str]]:
-    """Infer whole-column types without filling null financial observations with zero."""
-    dates: dict[str, str | None] = {"date_column": None, "date_start": None, "date_end": None}
-    warnings: list[str] = []
-    numeric_columns = 0
-    for column in frame.columns:
-        series = frame[column]
-        present = series.dropna()
-        normalized_name = re.sub(r"[^a-z]", "", str(column).lower())
-        date_values = bool(len(present)) and all(
-            isinstance(item, (datetime, date)) for item in present
-        )
-        iso_values = bool(len(present)) and all(
-            isinstance(item, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ].*)?", item.strip())
-            for item in present
-        )
-        if date_values or (normalized_name in _DATE_COLUMNS and iso_values):
-            try:
-                converted = pd.to_datetime(
-                    series, format="ISO8601" if iso_values else None, utc=True
-                )
-                frame[column] = converted
-                if dates["date_column"] is None:
-                    dates = {
-                        "date_column": str(column),
-                        "date_start": converted.min().date().isoformat(),
-                        "date_end": converted.max().date().isoformat(),
-                    }
-                continue
-            except (ValueError, OverflowError):
-                warnings.append(
-                    "A date column could not be parsed; its original values were retained as text."
-                )
-        if len(present) and all(not isinstance(item, bool) for item in present):
-            strings = [str(item).strip() for item in present]
-            if any(
-                value.lower() in {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
-                for value in strings
-            ):
-                raise UploadError(
-                    "Numeric columns cannot contain infinity. Use blanks for missing values."
-                )
-            # Preserve identifiers such as account 00123 rather than stripping zeros.
-            leading_zero = any(re.fullmatch(r"[+-]?0\d+", value) for value in strings)
-            if all(_NUMERIC.fullmatch(value) for value in strings) and not leading_zero:
-                for value in strings:
-                    if _INTEGER.fullmatch(value) and not -(2**63) <= int(value) <= 2**64 - 1:
-                        raise UploadError(
-                            "Integer values must fit within 64 bits; "
-                            "preserve larger identifiers as text."
-                        )
-                try:
-                    numbers = pd.to_numeric(series, errors="raise", dtype_backend="pyarrow")
-                    if not all(math.isfinite(float(item)) for item in numbers.dropna()):
-                        raise UploadError("Numeric columns must contain finite values.")
-                    frame[column] = numbers
-                    numeric_columns += 1
-                    continue
-                except (ValueError, OverflowError) as exc:
-                    if isinstance(exc, UploadError):
-                        raise
-                    raise UploadError("A numeric column could not be represented safely.") from exc
-        if pd.api.types.is_bool_dtype(series.dtype) or (
-            len(present) and all(isinstance(item, bool) for item in present)
-        ):
-            frame[column] = series.astype("boolean[pyarrow]")
-        else:
-            frame[column] = series.astype("string[pyarrow]")
-    if not numeric_columns:
-        raise UploadError(
-            "Include at least one numeric financial column, such as Amount or Revenue."
-        )
-    if dates["date_column"] is None:
-        warnings.append(
-            "No unambiguous date column was found; answers use the upload snapshot date."
-        )
-    return frame.convert_dtypes(dtype_backend="pyarrow"), dates, warnings
 
 
 class UploadStore:
@@ -496,9 +508,10 @@ class UploadStore:
             raise UploadError("Supported files are .csv, .xlsx and .xls.")
         with self._writer():
             versions, retained_bytes = self._admit()
-            frame, warnings = readers[suffix](content)
-            frame, dates, type_warnings = _typed_frame(frame)
-            warnings.extend(type_warnings)
+            raw, warnings, semicolons = readers[suffix](content)
+            table = type_table(raw, semicolons=semicolons)
+            frame, dates = table.frame, table.dates
+            warnings.extend(table.warnings)
             sources = self._sources()
             if len(sources) >= 128:
                 raise UploadLimitError("The combined workspace is limited to 128 datasets.")
@@ -507,9 +520,9 @@ class UploadStore:
             filename_on_disk = f"upload_{upload_id}.parquet"
 
             def write_upload(data: Path, active_bytes: int) -> dict[str, Any]:
-                table = pa.Table.from_pandas(frame, preserve_index=False)
+                parquet = pa.Table.from_pandas(frame, preserve_index=False)
                 target = data / filename_on_disk
-                pq.write_table(table, target, compression="zstd")
+                pq.write_table(parquet, target, compression="zstd")
                 size = target.stat().st_size
                 if size > 50_000_000 or active_bytes + size > MAX_ACTIVE_BYTES:
                     raise UploadLimitError(
@@ -524,7 +537,7 @@ class UploadStore:
                     "rows": len(frame),
                     "columns": [
                         {"name": field.name, "dtype": str(field.type), "nullable": field.nullable}
-                        for field in table.schema
+                        for field in parquet.schema
                     ],
                     "display_name": display_name,
                     "upload_id": upload_id,
@@ -533,6 +546,7 @@ class UploadStore:
                     "description": (
                         f"User-uploaded financial data: {display_name}. "
                         "Not verified Yahoo Finance data."
+                        f"{table.hints}"
                     ),
                     **dates,
                 }
@@ -558,6 +572,7 @@ class UploadStore:
                     )
                 }
                 | {"filename": filename_on_disk},
+                "columns": [asdict(reading) for reading in table.columns],
                 "warnings": warnings,
                 "ready": True,
             }

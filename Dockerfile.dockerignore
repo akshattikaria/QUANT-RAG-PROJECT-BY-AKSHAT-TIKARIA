@@ -16,3 +16,4 @@
 !code_policy.py
 !yfinance_cache.py
 !uploads.py
+!column_types.py

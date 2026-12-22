@@ -45,8 +45,15 @@ export interface DatasetResponse {
   ready: boolean;
 }
 
+export interface ColumnReading {
+  name: string;
+  type: "number" | "percent" | "date" | "yes/no" | "text";
+  note: string | null;
+}
+
 export interface UploadResult {
   dataset: Dataset;
+  columns: ColumnReading[];
   warnings: string[];
   ready: true;
 }
@@ -185,6 +192,22 @@ export function parseDatasets(value: unknown): DatasetResponse {
   return { datasets, ready: value.ready };
 }
 
+function parseColumns(value: unknown): ColumnReading[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 128) throw new Error("Invalid upload response");
+  return value.map((item: unknown): ColumnReading => {
+    if (!object(item) || !text(item.name, 256) ||
+        !["number", "percent", "date", "yes/no", "text"].includes(String(item.type)) ||
+        (item.note != null && !text(item.note, 500))) throw new Error("Invalid upload response");
+    return { name: item.name, type: item.type as ColumnReading["type"], note: (item.note as string | null) ?? null };
+  });
+}
+
+/** Read the backend's safe explanation for a rejected file, or null for anything else. */
+export function parseUploadRejection(value: unknown): string | null {
+  if (!object(value) || !object(value.error) || value.error.code !== "invalid_upload") return null;
+  return text(value.error.message, 700) ? value.error.message : null;
+}
+
 /** Uploaded files become queryable only after conversion and indexing succeeds. */
 export function parseUploadResult(value: unknown): UploadResult {
   if (!object(value) || value.ready !== true || !Array.isArray(value.warnings) ||
@@ -195,7 +218,7 @@ export function parseUploadResult(value: unknown): UploadResult {
   if (dataset.kind !== "custom" || !dataset.display_name || !dataset.upload_id) {
     throw new Error("Invalid upload response");
   }
-  return { dataset, warnings: value.warnings as string[], ready: true };
+  return { dataset, columns: parseColumns(value.columns), warnings: value.warnings as string[], ready: true };
 }
 
 /** Flatten numerical output into stable, legible rows without discarding nesting. */

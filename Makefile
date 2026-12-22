@@ -42,7 +42,7 @@ test:
 check:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
-	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py scripts/clean.py evals
+	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py column_types.py scripts/clean.py evals
 
 # Discover every root application module, plus production helpers recursively.
 # Test fixtures, dependencies, frontend code, and work artifacts are not targets.

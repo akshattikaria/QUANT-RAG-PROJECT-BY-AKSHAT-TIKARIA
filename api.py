@@ -166,10 +166,19 @@ class DatasetResponse(BaseModel):
     ready: bool
 
 
+class ColumnReading(BaseModel):
+    """How one uploaded column was read, with at most one short sample cell."""
+
+    name: str
+    type: Literal["number", "percent", "date", "yes/no", "text"]
+    note: str | None = None
+
+
 class UploadResponse(BaseModel):
     """Published dataset metadata; raw rows and storage paths are never returned."""
 
     dataset: Dataset
+    columns: list[ColumnReading]
     warnings: list[str]
     ready: Literal[True]
 
