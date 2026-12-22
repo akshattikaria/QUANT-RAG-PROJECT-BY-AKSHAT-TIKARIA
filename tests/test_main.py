@@ -12,11 +12,13 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from test_retriever import make_manifest
 
 import config
 import main
 from config import Settings
 from reviewer import ReviewerAgent
+from uploads import UploadStore
 
 CONFIG_VARIABLES = (
     "GOOGLE_API_KEY",
@@ -411,3 +413,24 @@ def test_docker_initialization_failure_does_not_fall_back(
     monkeypatch.setattr(main, "SubprocessSandbox", forbidden_subprocess)
     with pytest.raises(RuntimeError, match="Docker initialization failed"):
         main.create_sandbox(settings)
+
+
+def test_index_republishes_managed_data_for_an_uploaded_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After an upload, rerunning ``index`` must reach the version the API serves."""
+    settings = replace(Settings.load(tmp_path), workspace_dir=tmp_path / "workspace")
+    monkeypatch.setattr(main.Settings, "load", lambda: settings)
+    make_manifest(settings.data_dir)
+    assert main.main(["index"]) == 0
+    assert json.loads(capsys.readouterr().out)["upload_workspace_refreshed"] is False
+
+    store = UploadStore(settings, tmp_path / "workspace")
+    store.add_upload("revenue.csv", b"Revenue\n1\n2\n")
+    before = store.snapshot_settings()
+    manifest = json.loads((settings.data_dir / "manifest.json").read_text())
+    manifest["fetched_at"] = "2030-01-01T00:00:00+00:00"
+    (settings.data_dir / "manifest.json").write_text(json.dumps(manifest))
+    assert main.main(["index"]) == 0
+    assert json.loads(capsys.readouterr().out)["upload_workspace_refreshed"] is True
+    assert store.snapshot_settings() != before

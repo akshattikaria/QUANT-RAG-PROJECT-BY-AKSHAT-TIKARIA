@@ -19,6 +19,7 @@ from data_ingestion import DEFAULT_TICKERS, ingest_data
 from retriever import SchemaRetriever
 from reviewer import ReviewerAgent
 from sandbox import DockerSandbox, ExecutionBackend, SubprocessSandbox
+from uploads import UploadStore
 
 LOGGER = logging.getLogger(__name__)
 DEMO_QUERY = "What is the 30-day moving average of AAPL?"
@@ -121,7 +122,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         elif arguments.command == "index":
             SchemaRetriever.build(settings.data_dir, settings.index_dir)
-            payload = {"status": "indexed", "index_dir": str(settings.index_dir)}
+            # The API serves a pinned copy of this data once a file is uploaded.
+            refreshed = (
+                settings.workspace_dir is not None
+                and UploadStore(settings, settings.workspace_dir).refresh_managed_data()
+            )
+            payload = {
+                "status": "indexed",
+                "index_dir": str(settings.index_dir),
+                "upload_workspace_refreshed": refreshed,
+            }
         elif arguments.command == "demo":
             payload = run_demo(settings, repair=arguments.repair)
         else:

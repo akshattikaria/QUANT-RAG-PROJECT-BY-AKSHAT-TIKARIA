@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -187,3 +189,74 @@ def test_writer_lock_and_path_validation(store: UploadStore) -> None:
     pointer.write_text(json.dumps({"version": "../../outside"}))
     with pytest.raises(UploadError, match="invalid"):
         store.snapshot_settings()
+
+
+def refresh_prices(store: UploadStore, rows: int) -> None:
+    """Replace managed AAPL prices with a different synthetic revision."""
+    data_dir = store.base_settings.data_dir
+    path = data_dir / "AAPL_prices.parquet"
+    frame = pd.read_parquet(path)
+    pq.write_table(
+        pa.Table.from_pandas(
+            pd.concat([frame] * rows, ignore_index=True),
+            schema=pq.read_schema(path),
+            preserve_index=False,
+        ),
+        path,
+    )
+    manifest = json.loads((data_dir / "manifest.json").read_text())
+    entry = next(item for item in manifest["datasets"] if item["file"] == path.name)
+    entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    entry["rows"] = len(frame) * rows
+    (data_dir / "manifest.json").write_text(json.dumps(manifest))
+
+
+def test_refresh_without_uploads_does_not_create_a_workspace(store: UploadStore) -> None:
+    make_manifest(store.base_settings.data_dir)
+    assert store.refresh_managed_data() is False
+    assert not store.workspace_dir.exists()
+
+
+def test_refresh_publishes_new_managed_data_and_keeps_uploads(store: UploadStore) -> None:
+    make_manifest(store.base_settings.data_dir)
+    uploaded = store.add_upload("revenue.csv", CSV)["dataset"]["filename"]
+    pinned = store.snapshot_settings()
+    old_bytes = (pinned.data_dir / "AAPL_prices.parquet").read_bytes()
+    assert store.refresh_managed_data() is False
+
+    refresh_prices(store, 2)
+    current_bytes = (store.base_settings.data_dir / "AAPL_prices.parquet").read_bytes()
+    assert (store.snapshot_settings().data_dir / "AAPL_prices.parquet").read_bytes() == old_bytes
+    assert store.refresh_managed_data() is True
+    active = store.snapshot_settings()
+    assert (active.data_dir / "AAPL_prices.parquet").read_bytes() == current_bytes
+    documents = SchemaRetriever.load(active.data_dir, active.index_dir).retrieve("data", k=128)
+    assert uploaded in {doc.metadata["file"] for doc in documents}
+    # A query that started earlier still reads the exact version it pinned.
+    assert (pinned.data_dir / "AAPL_prices.parquet").read_bytes() == old_bytes
+    assert store.refresh_managed_data() is False
+
+
+def test_repeated_refreshes_do_not_exhaust_the_version_limit(
+    store: UploadStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_manifest(store.base_settings.data_dir)
+    uploaded = store.add_upload("revenue.csv", CSV)["dataset"]["filename"]
+    upload_version = store.snapshot_settings().data_dir.parent
+    refresh_prices(store, 2)
+    assert store.refresh_managed_data()
+    first_refresh = store.snapshot_settings().data_dir.parent
+    refresh_prices(store, 2)
+    assert store.refresh_managed_data()
+    assert first_refresh.is_dir(), "recently superseded versions may still be in use"
+
+    monkeypatch.setattr(uploads, "MAX_VERSIONS", 4)
+    for _ in range(4):
+        pointer = store.workspace_dir / "current.json"
+        aged = pointer.stat().st_mtime - uploads.REFRESH_RETENTION_SECONDS - 1
+        os.utime(pointer, (aged, aged))
+        refresh_prices(store, 2)
+        assert store.refresh_managed_data()
+    assert not first_refresh.exists()
+    assert upload_version.is_dir()
+    assert (store.snapshot_settings().data_dir / uploaded).is_file()

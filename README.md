@@ -274,7 +274,8 @@ cash, debt, and sector when the provider supplies them. Unavailable optional
 fields stay typed nulls; absent or invalid required data fails ingestion. All provider
 fetches complete before publication. Individual files are replaced atomically,
 with the manifest last; readers reject mismatched hashes during a refresh.
-Rerun `index` after every successful refresh.
+Rerun `index` after every successful refresh. If files have been uploaded, `index`
+also republishes the refreshed data to the web app alongside those uploads.
 
 ### SQLite HTTP cache
 

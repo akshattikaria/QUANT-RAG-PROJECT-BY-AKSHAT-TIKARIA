@@ -17,9 +17,10 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unicodedata
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -43,6 +44,10 @@ MAX_EXPANDED_BYTES = 50 * 1024 * 1024
 MAX_WORKSPACE_BYTES = 512 * 1024 * 1024
 MAX_ACTIVE_BYTES = 64 * 1024 * 1024
 MAX_VERSIONS = 32
+# Longer than any admitted request, so no running query can still pin a version
+# that was superseded this long ago.
+REFRESH_RETENTION_SECONDS = 3600
+_REFRESH_MARKER = "managed-refresh"
 _NUMERIC = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z")
 _INTEGER = re.compile(r"[+-]?\d+\Z")
 _DATE_COLUMNS = {"date", "datetime", "timestamp", "asof", "tradedate", "transactiondate"}
@@ -416,6 +421,66 @@ class UploadStore:
             ) from exc
         return sources
 
+    def _prune_refreshes(self, versions: Path) -> None:
+        """Drop superseded refresh-only versions; upload versions are always retained.
+
+        Every version carries all earlier uploads forward, so a refresh-only
+        version holds nothing unique. The pointer's age bounds how recently any
+        other version was active, protecting queries that still pin one.
+        """
+        pointer = self.workspace_dir / "current.json"
+        if not pointer.is_file():
+            return
+        if time.time() - pointer.stat().st_mtime < REFRESH_RETENTION_SECONDS:
+            return
+        active = self.snapshot_settings().data_dir.parent
+        for version in versions.iterdir():
+            if version != active and (version / _REFRESH_MARKER).is_file():
+                shutil.rmtree(version, ignore_errors=True)
+
+    def _admit(self) -> tuple[Path, int]:
+        """Enforce retained-workspace limits before preparing another version."""
+        versions = self.workspace_dir / "versions"
+        versions.mkdir(exist_ok=True, mode=0o700)
+        self._prune_refreshes(versions)
+        if len(list(versions.iterdir())) >= MAX_VERSIONS:
+            raise UploadLimitError(
+                "This workspace has reached its 32-upload snapshot limit. "
+                "Ask the operator to archive it."
+            )
+        retained_bytes = self._stored_bytes()
+        if retained_bytes >= MAX_WORKSPACE_BYTES:
+            raise UploadLimitError("The retained upload workspace exceeds its 512 MiB limit.")
+        return versions, retained_bytes
+
+    def refresh_managed_data(self) -> bool:
+        """Republish current managed data alongside existing uploads.
+
+        Returns False when nothing was uploaded yet or the active version already
+        holds the current managed data. Running queries keep their pinned version.
+        """
+        pointer = self.workspace_dir / "current.json"
+        if not pointer.exists() and not pointer.is_symlink():
+            return False
+        with self._writer():
+            sources = self._sources()
+            managed = [entry for _, entry in sources if entry["kind"] != "custom"]
+            try:
+                documents, _ = _manifest_documents(self.snapshot_settings().data_dir)
+            except RetrievalError as exc:
+                raise UploadError("The active upload version failed validation.") from exc
+            published = [
+                dict(doc.metadata) for doc in documents if doc.metadata["kind"] != "custom"
+            ]
+            if managed == published:
+                return False
+            versions, retained_bytes = self._admit()
+            self._publish(
+                versions, sources, retained_bytes, datetime.now(UTC).isoformat(), refresh=True
+            )
+            LOGGER.info("Republished %d managed datasets with uploads", len(managed))
+            return True
+
     def add_upload(self, filename: str, content: bytes) -> dict[str, Any]:
         """Convert, validate and index a file before atomically making it available."""
         if not isinstance(filename, str) or not isinstance(content, bytes):
@@ -430,48 +495,18 @@ class UploadStore:
         if suffix not in readers:
             raise UploadError("Supported files are .csv, .xlsx and .xls.")
         with self._writer():
-            versions = self.workspace_dir / "versions"
-            versions.mkdir(exist_ok=True, mode=0o700)
-            if len(list(versions.iterdir())) >= MAX_VERSIONS:
-                raise UploadLimitError(
-                    "This workspace has reached its 32-upload snapshot limit. "
-                    "Ask the operator to archive it."
-                )
-            retained_bytes = self._stored_bytes()
-            if retained_bytes >= MAX_WORKSPACE_BYTES:
-                raise UploadLimitError("The retained upload workspace exceeds its 512 MiB limit.")
+            versions, retained_bytes = self._admit()
             frame, warnings = readers[suffix](content)
             frame, dates, type_warnings = _typed_frame(frame)
             warnings.extend(type_warnings)
             sources = self._sources()
             if len(sources) >= 128:
                 raise UploadLimitError("The combined workspace is limited to 128 datasets.")
-            version = uuid4().hex
             uploaded_at = datetime.now(UTC).isoformat()
             upload_id = uuid4().hex
             filename_on_disk = f"upload_{upload_id}.parquet"
-            staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.workspace_dir))
-            destination = versions / version
-            committed = False
-            try:
-                data, index = staging / "data", staging / "index"
-                data.mkdir(mode=0o700)
-                entries: list[dict[str, Any]] = []
-                active_bytes = 0
-                for source_dir, entry in sources:
-                    source_content = _read_file(source_dir / entry["file"], MAX_ACTIVE_BYTES)
-                    if hashlib.sha256(source_content).hexdigest() != entry["sha256"]:
-                        raise UploadError(
-                            "Financial data changed during the upload. "
-                            "Retry after the refresh completes."
-                        )
-                    active_bytes += len(source_content)
-                    if active_bytes > MAX_ACTIVE_BYTES:
-                        raise UploadLimitError(
-                            "The combined financial dataset exceeds its 64 MiB limit."
-                        )
-                    (data / entry["file"]).write_bytes(source_content)
-                    entries.append(entry)
+
+            def write_upload(data: Path, active_bytes: int) -> dict[str, Any]:
                 table = pa.Table.from_pandas(frame, preserve_index=False)
                 target = data / filename_on_disk
                 pq.write_table(table, target, compression="zstd")
@@ -480,7 +515,7 @@ class UploadStore:
                     raise UploadLimitError(
                         "Converted data exceeds the supported Parquet workspace size."
                     )
-                entry = {
+                return {
                     "ticker": "U" + upload_id[:14].upper(),
                     "kind": "custom",
                     "file": filename_on_disk,
@@ -501,69 +536,110 @@ class UploadStore:
                     ),
                     **dates,
                 }
-                entries.append(entry)
-                (data / "manifest.json").write_text(
-                    json.dumps(
-                        {"schema_version": 2, "fetched_at": uploaded_at, "datasets": entries},
-                        allow_nan=False,
-                    ),
-                    encoding="utf-8",
-                )
-                SchemaRetriever.build(data, index)
-                staged_bytes = sum(
-                    path.stat().st_size for path in staging.rglob("*") if path.is_file()
-                )
-                if retained_bytes + staged_bytes + 1024 > MAX_WORKSPACE_BYTES:
-                    raise UploadLimitError(
-                        "Publishing this file would exceed the 512 MiB retained workspace limit."
+
+            entry = self._publish(
+                versions, sources, retained_bytes, uploaded_at, write_upload=write_upload
+            )[-1]
+            LOGGER.info(
+                "Published financial upload rows=%d columns=%d", len(frame), len(frame.columns)
+            )
+            return {
+                "dataset": {
+                    key: entry.get(key)
+                    for key in (
+                        "ticker",
+                        "kind",
+                        "rows",
+                        "date_start",
+                        "date_end",
+                        "fetched_at",
+                        "display_name",
+                        "upload_id",
                     )
-                staging.rename(destination)
-                pointer = self.workspace_dir / "current.json"
-                with tempfile.NamedTemporaryFile(
-                    mode="w", dir=self.workspace_dir, prefix=".current-", delete=False
-                ) as handle:
-                    pointer_temp = Path(handle.name)
-                    try:
-                        json.dump({"version": version}, handle)
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    except BaseException:
-                        pointer_temp.unlink(missing_ok=True)
-                        raise
-                try:
-                    pointer_temp.replace(pointer)
-                    committed = True
-                finally:
-                    pointer_temp.unlink(missing_ok=True)
-                LOGGER.info(
-                    "Published financial upload rows=%d columns=%d", len(frame), len(frame.columns)
-                )
-                return {
-                    "dataset": {
-                        key: entry.get(key)
-                        for key in (
-                            "ticker",
-                            "kind",
-                            "rows",
-                            "date_start",
-                            "date_end",
-                            "fetched_at",
-                            "display_name",
-                            "upload_id",
-                        )
-                    }
-                    | {"filename": filename_on_disk},
-                    "warnings": warnings,
-                    "ready": True,
                 }
-            except UploadError:
-                raise
-            except (OSError, ValueError, RuntimeError, pa.ArrowException) as exc:
-                raise UploadError(
-                    "The file could not be published. "
-                    "Existing data remains available; contact the operator."
-                ) from exc
+                | {"filename": filename_on_disk},
+                "warnings": warnings,
+                "ready": True,
+            }
+
+    def _publish(
+        self,
+        versions: Path,
+        sources: list[tuple[Path, dict[str, Any]]],
+        retained_bytes: int,
+        published_at: str,
+        *,
+        write_upload: Callable[[Path, int], dict[str, Any]] | None = None,
+        refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Stage, index and atomically activate one complete version."""
+        version = uuid4().hex
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.workspace_dir))
+        destination = versions / version
+        committed = False
+        try:
+            data, index = staging / "data", staging / "index"
+            data.mkdir(mode=0o700)
+            entries: list[dict[str, Any]] = []
+            active_bytes = 0
+            for source_dir, entry in sources:
+                source_content = _read_file(source_dir / entry["file"], MAX_ACTIVE_BYTES)
+                if hashlib.sha256(source_content).hexdigest() != entry["sha256"]:
+                    raise UploadError(
+                        "Financial data changed during the upload. "
+                        "Retry after the refresh completes."
+                    )
+                active_bytes += len(source_content)
+                if active_bytes > MAX_ACTIVE_BYTES:
+                    raise UploadLimitError(
+                        "The combined financial dataset exceeds its 64 MiB limit."
+                    )
+                (data / entry["file"]).write_bytes(source_content)
+                entries.append(entry)
+            if write_upload is not None:
+                entries.append(write_upload(data, active_bytes))
+            (data / "manifest.json").write_text(
+                json.dumps(
+                    {"schema_version": 2, "fetched_at": published_at, "datasets": entries},
+                    allow_nan=False,
+                ),
+                encoding="utf-8",
+            )
+            SchemaRetriever.build(data, index)
+            if refresh:
+                (staging / _REFRESH_MARKER).touch(mode=0o600)
+            staged_bytes = sum(path.stat().st_size for path in staging.rglob("*") if path.is_file())
+            if retained_bytes + staged_bytes + 1024 > MAX_WORKSPACE_BYTES:
+                raise UploadLimitError(
+                    "Publishing this file would exceed the 512 MiB retained workspace limit."
+                )
+            staging.rename(destination)
+            pointer = self.workspace_dir / "current.json"
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=self.workspace_dir, prefix=".current-", delete=False
+            ) as handle:
+                pointer_temp = Path(handle.name)
+                try:
+                    json.dump({"version": version}, handle)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                except BaseException:
+                    pointer_temp.unlink(missing_ok=True)
+                    raise
+            try:
+                pointer_temp.replace(pointer)
+                committed = True
             finally:
-                shutil.rmtree(staging, ignore_errors=True)
-                if not committed:
-                    shutil.rmtree(destination, ignore_errors=True)
+                pointer_temp.unlink(missing_ok=True)
+            return entries
+        except UploadError:
+            raise
+        except (OSError, ValueError, RuntimeError, pa.ArrowException) as exc:
+            raise UploadError(
+                "The file could not be published. "
+                "Existing data remains available; contact the operator."
+            ) from exc
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            if not committed:
+                shutil.rmtree(destination, ignore_errors=True)

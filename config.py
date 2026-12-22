@@ -48,6 +48,7 @@ class Settings:
     cache_ttl_seconds: int = 3600
     use_docker_sandbox: bool = USE_DOCKER_SANDBOX
     reviewer_model: str | None = None
+    workspace_dir: Path | None = None
 
     @classmethod
     def load(cls, root: Path = PROJECT_ROOT) -> Settings:
@@ -84,6 +85,7 @@ class Settings:
                 "USE_DOCKER_SANDBOX",
             ),
             reviewer_model=os.getenv("GEMINI_REVIEWER_MODEL", "").strip() or None,
+            workspace_dir=_path_setting(root, "QUANT_RAG_WORKSPACE_DIR", ".workspace"),
         )
 
 

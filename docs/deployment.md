@@ -115,8 +115,11 @@ version for retrieval and sandbox execution, and older versions are retained
 so an upload cannot replace their inputs mid-calculation.
 
 The active version is a snapshot. Refreshing managed Yahoo files does not change
-it immediately: the next successful upload merges the current managed data with
-the previous custom uploads. Publish a complete managed snapshot first; corrupt
+it until you run `python main.py index` with the same data, index, and workspace
+settings, or the next upload succeeds. Either one merges the current managed data
+with the previous custom uploads into a new version. Versions created only by a
+refresh are removed once superseded for at least an hour; upload versions are
+always retained. Publish a complete managed snapshot first; corrupt
 or partially refreshed managed data causes the import to fail safely.
 
 For Cloud Run, mount **persistent writable POSIX storage**, such as Filestore
