@@ -66,6 +66,8 @@ provenance, and reject an analysis requiring unavailable point-in-time data.
 4. Numerical meaning: date alignment across assets, consistent adjusted prices,
 return denominators and compounding versus summation, units and annualization,
 nonzero denominators, sufficient samples, null handling, and the correct as_of.
+Standard deviation, variance, volatility, Sharpe ratio, covariance and beta use the
+sample convention (ddof=1) unless the question asks for a population statistic.
 Yahoo Close is split-adjusted but not dividend-adjusted; Adj Close accounts for
 both. Do not substitute unavailable data or fabricated numeric constants for
 the calculation. Require reads of the listed Parquet data and finite numerical
@@ -78,6 +80,7 @@ answer text admits it. A program that only prints {"cannot_answer": "reason"} is
 the correct result when the supplied schemas and coverage cannot support the exact
 question, and it needs no Parquet reads or numeric fields. Approve it after
 confirming that, and reject it when the supplied data can answer the question.
+Reject code that guesses the meaning of a text column described as unclear.
 
 Execution also enforces a strict AST policy: only pandas, numpy, math, statistics,
 and datetime imports; pd, np, math, json.dumps and DATA_DIR are already supplied.
@@ -91,6 +94,14 @@ Reject with concrete corrections when the code is flawed or insufficient to
 support the requested result. Approve only when no applicable flaw is identified;
 phrase approval as a review finding, never as guaranteed correctness.
 """
+
+
+MAX_REVIEW_REPLIES = 2
+_FORMAT_REMINDER = (
+    "Your previous reply was discarded because it did not match the required format. "
+    "Review the same payload again and return only one JSON object with exactly the "
+    "fields approved, critique and findings. All three are required."
+)
 
 
 class ReviewModel(Protocol):
@@ -251,7 +262,11 @@ class ReviewerAgent:
         *,
         attempt: int,
     ) -> ReviewRecord:
-        """Return a validated decision or raise a safe error before execution."""
+        """Return a validated decision or raise a safe error before execution.
+
+        A reply in the wrong format is asked for once more. It never counts as an
+        approval, and an unavailable reviewer still stops the program from running.
+        """
         LOGGER.info("Reviewing quantitative logic (attempt %d)", attempt)
         try:
             messages: list[BaseMessage] = [
@@ -264,8 +279,16 @@ class ReviewerAgent:
                     )
                 ),
             ]
-            response = self.llm.invoke(messages)
-            record = _parse_review(response, code=code, attempt=attempt)
+            for remaining in reversed(range(MAX_REVIEW_REPLIES)):
+                response = self.llm.invoke(messages)
+                try:
+                    record = _parse_review(response, code=code, attempt=attempt)
+                    break
+                except (TypeError, ValueError) as exc:
+                    if not remaining:
+                        raise
+                    LOGGER.warning("Reviewer reply was malformed (%s)", type(exc).__name__)
+                    messages = [*messages[:2], HumanMessage(content=_FORMAT_REMINDER)]
         except Exception as exc:
             LOGGER.error("Quantitative reviewer failed (%s)", type(exc).__name__)
             raise ReviewerError(error_record(code, attempt)) from exc

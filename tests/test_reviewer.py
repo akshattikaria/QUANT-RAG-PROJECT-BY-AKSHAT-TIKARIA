@@ -194,7 +194,7 @@ INVALID_RESPONSES: list[Any] = [
 def test_invalid_or_unavailable_review_fails_closed_with_safe_audit(
     response: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    model = ScriptedReviewerModel([response])
+    model = ScriptedReviewerModel([response, response])
     with caplog.at_level(logging.INFO), pytest.raises(ReviewerError) as raised:
         ReviewerAgent(model).review("Sum Revenue", CODE, CONTEXT, attempt=2)
     record = raised.value.record
@@ -203,7 +203,8 @@ def test_invalid_or_unavailable_review_fails_closed_with_safe_audit(
     assert record.attempt == 2
     assert record.code_sha256 == hashlib.sha256(CODE.encode()).hexdigest()
     assert "not executed" in record.critique
-    assert len(model.calls) == 1
+    # A bad format is asked for once more; an unavailable reviewer is not.
+    assert len(model.calls) == (1 if isinstance(response, Exception) else 2)
     assert "private-review-provider-sentinel" not in str(raised.value) + caplog.text
     assert CODE not in caplog.text
 
@@ -219,3 +220,16 @@ def test_maximum_valid_findings_are_preserved() -> None:
     )
     assert record.decision == "revision_required"
     assert len(record.findings) == 8
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_incomplete_reply_is_asked_for_again_with_the_same_evidence(approved: bool) -> None:
+    findings = [] if approved else [{"category": "other", "message": "Fix the unit."}]
+    incomplete = json.dumps({"approved": approved, "findings": findings})
+    complete = json.dumps({"approved": approved, "critique": "Checked.", "findings": findings})
+    model = ScriptedReviewerModel([incomplete, complete])
+    record = ReviewerAgent(model).review("Sum Revenue", CODE, CONTEXT, attempt=1)
+    assert record.decision == ("approved" if approved else "revision_required")
+    first, second = model.calls
+    assert second[:2] == first
+    assert "critique" in str(second[2].content)

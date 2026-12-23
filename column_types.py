@@ -404,7 +404,7 @@ def _hints(columns: Sequence[_Column], readings: Sequence[ColumnReading]) -> str
 
     def join(items: list[str]) -> str:
         text = ", ".join(items)
-        return text if len(text) <= MAX_HINT_CHARS // 2 else "several columns"
+        return text if len(text) <= MAX_HINT_CHARS // 4 else "several columns"
 
     percent = [reading.name for reading in readings if reading.type == "percent"]
     currencies = [
@@ -413,11 +413,36 @@ def _hints(columns: Sequence[_Column], readings: Sequence[ColumnReading]) -> str
         if reading.type == "number"
         and (symbols := {n.currency for n in column.numbers.values() if n and n.currency})
     ]
+    kept = [
+        column
+        for column, reading in zip(columns, readings, strict=True)
+        if reading.type == "text" and column.values and not column.is_identifier
+    ]
+    unclear_numbers = [column.name for column in kept if column.is_numeric]
+    unclear_dates = [
+        column.name
+        for column in kept
+        if column.numeric_dates
+        and all(
+            parse_date(item, day_first=True) or parse_date(item, day_first=False)
+            for item in column.values
+        )
+    ]
     text = ""
     if percent:
         text += f" Percentages stored as fractions, where 0.12 means 12%: {join(percent)}."
     if currencies:
         text += f" Currency written in the file: {join(currencies)}."
+    if unclear_dates:
+        text += (
+            " Unclear dates kept as text, because each could be day/month or month/day: "
+            f"{join(unclear_dates)}."
+        )
+    if unclear_numbers:
+        text += (
+            " Unclear numbers kept as text, because of mixed or ambiguous formats: "
+            f"{join(unclear_numbers)}."
+        )
     return text
 
 

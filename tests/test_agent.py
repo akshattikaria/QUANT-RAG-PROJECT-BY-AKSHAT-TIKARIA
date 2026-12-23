@@ -490,12 +490,14 @@ def test_review_failure_never_executes_or_rewrites_blindly(
     response: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     writer = ScriptedModel(["candidate program"])
-    model = ScriptedModel([response])
+    model = ScriptedModel([response, response])
     sandbox = ScriptedSandbox([])
     with pytest.raises(AgentError, match="review could not be completed") as raised:
         QuantAgent(writer, StubRetriever(), sandbox, reviewer=ReviewerAgent(model)).answer("AAPL")
     assert sandbox.calls == []
-    assert len(writer.calls) == len(model.calls) == 1
+    assert len(writer.calls) == 1
+    # Only a badly formatted reply is requested again, and only once.
+    assert len(model.calls) == (1 if isinstance(response, Exception) else 2)
     assert raised.value.reviews[0].decision == "error"
     assert "private-provider-sentinel" not in str(raised.value)
     assert "private-provider-sentinel" not in caplog.text

@@ -283,3 +283,24 @@ def test_excel_titles_and_mixed_dates(store: UploadStore) -> None:
     _, columns, messages = read(store, workbook(rows), "mixed.xlsx")
     assert columns["Date"]["type"] == "text"
     assert "mixes real Excel dates" in messages
+
+
+def test_model_is_told_which_columns_are_unclear(store: UploadStore) -> None:
+    content = "Due,Price,Code,Units\n03/04/2026,$5,001,1\n05/06/2026,€6,002,2\n"
+    read(store, content, "unclear.csv")
+    settings = store.snapshot_settings()
+    retriever = SchemaRetriever.load(settings.data_dir, settings.index_dir)
+    text = retriever.retrieve("Units in unclear.csv")[0].page_content
+    assert "could be day/month or month/day: Due." in text
+    assert "mixed or ambiguous formats: Price." in text
+    # Sample cells are shown to the person but never placed in the model's context.
+    assert "03/04/2026" not in text
+
+
+def test_long_hints_stay_within_the_description_limit(store: UploadStore) -> None:
+    names = [f"{kind} {'x' * 200} {n}" for kind in ("Due", "Price", "Rate", "Cost") for n in "12"]
+    cells = ["03/04/2026"] * 2 + ["$5"] * 2 + ["5%"] * 2 + ["$7"] * 2
+    second = ["05/06/2026"] * 2 + ["€6"] * 2 + ["6%"] * 2 + ["$8"] * 2
+    read(store, "\n".join(",".join(row) for row in (names, cells, second)), "n" * 124 + ".csv")
+    settings = store.snapshot_settings()
+    SchemaRetriever.load(settings.data_dir, settings.index_dir)

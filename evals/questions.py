@@ -417,7 +417,8 @@ QUESTIONS: tuple[Question, ...] = (
     Question(
         "h01",
         "plain_language",
-        "How much has Apple's stock gained or lost over the whole period, counting dividends?",
+        "By what percentage has Apple's stock gone up or down over the whole period, "
+        "counting dividends?",
         _prices("AAPL"),
         lambda r: r.total_return("AAPL"),
         "ratio",

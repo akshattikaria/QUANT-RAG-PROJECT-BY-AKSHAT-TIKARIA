@@ -155,9 +155,9 @@ the replacement must pass a fresh review. After approval, the script must also
 pass the deterministic AST security gate described below. Static-policy and
 runtime-error repairs must both pass fresh review. `QUANT_RAG_MAX_ATTEMPTS` bounds
 the total number of generated candidates,
-including review rejections; there is no unbounded reviewer retry loop. An
-unavailable reviewer or malformed verdict stops the analysis without executing
-that candidate. There is no option to bypass review for live CLI or API queries.
+including review rejections; there is no unbounded reviewer retry loop. A reply
+in the wrong format is requested once more. An unavailable reviewer or a second
+malformed verdict stops the analysis without executing that candidate. There is no option to bypass review for live CLI or API queries.
 
 Each `reviews` entry contains `attempt`, `code_sha256`, `decision`, `critique`,
 and `findings`. Decisions are `approved`, `revision_required`, or `error`;
@@ -338,6 +338,8 @@ third-party FAISS binaries are not a supported import format.
   of `Adj Close`; request calendar days or `Close` explicitly when needed.
 - Yahoo `Close` is split-adjusted even with `auto_adjust=False`. `Adj Close`
   additionally reflects dividends. No missing sessions are filled.
+- Volatility, Sharpe ratio, covariance and beta use the sample convention
+  (`ddof=1`) unless the question asks for a population statistic.
 - `as_of` identifies the observation/snapshot used, not necessarily today's date.
   Fundamentals are current snapshots, unsuitable for historical point-in-time
   backtests. Financial reporting currency can differ from quote currency.
