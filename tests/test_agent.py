@@ -18,13 +18,14 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage
 
 from agent import (
+    SYSTEM_PROMPT,
     AgentError,
     AnalysisDeclined,
     QuantAgent,
     ResultValidationError,
     _validate_direction,
 )
-from reviewer import ReviewerAgent, ReviewRecord
+from reviewer import REVIEWER_PROMPT, ReviewerAgent, ReviewRecord
 
 
 @dataclass
@@ -671,3 +672,13 @@ def test_wrong_direction_is_sent_back_for_repair() -> None:
     assert result.answer == "Apple rose by 9.03."
     assert result.attempts == 2
     assert "signed change" in str(writer.calls[1][-1].content)
+
+
+@pytest.mark.parametrize("prompt", [SYSTEM_PROMPT, REVIEWER_PROMPT])
+def test_writer_and_reviewer_agree_on_price_columns_and_live_prices(prompt: str) -> None:
+    text = " ".join(prompt.replace("'", "").split())
+    close, adjusted = text.index("a price itself"), text.index("for returns, percentage changes")
+    assert "Close" in text[close - 40 : close]
+    assert "Adj Close" in text[adjusted - 40 : adjusted]
+    assert "Adj Close" not in text[close - 20 : close]
+    assert "live prices are not available" in text

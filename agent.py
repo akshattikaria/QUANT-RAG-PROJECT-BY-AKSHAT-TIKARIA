@@ -60,15 +60,26 @@ Calculate using actual Parquet rows. Date is already a typed timezone-naive time
 FetchedAt is a UTC timestamp. Preserve these types and sort Date ascending before
 time-series operations. Do not use read_csv or parse_dates. Do not assume a fixed
 column exists: use the provided schema.
+Yahoo price files have two closing columns. 'Close' is the closing price,
+adjusted for splits only. 'Adj Close' also subtracts later dividends, so for past
+dates it can be lower than the price people saw. Unless the question names one:
+- Use 'Close' for a price itself: the price now or on a date, comparing prices, the
+  highest, lowest or average closing price, days above or below a price, the dollar
+  change in a price (with any percentage shown beside it), and the value of shares
+  held. Call it the closing price.
+- Use 'Adj Close' for returns, percentage changes, growth of an investment,
+  volatility, drawdown, correlation, beta, moving averages and other indicators.
+  Say that these use dividend-adjusted prices. Align dates across companies.
 Unless the question explicitly requests calendar days or unadjusted prices, a
 30-day moving average means the last 30 trading observations of 'Adj Close'.
-State that convention in the answer. Adjusted Close is the provider's series
-adjusted for splits and dividends; Yahoo Close is split-adjusted but not
-dividend-adjusted even with yfinance auto_adjust=False. For returns,
-align dates and use consistent adjusted prices. Unless the question asks for a
-population statistic, standard deviation, variance, volatility, Sharpe ratio,
-covariance and beta use the sample convention: ddof=1, the pandas default. NumPy
-defaults to ddof=0, so pass ddof=1 explicitly. Require enough non-null samples
+State that convention in the answer.
+Prices are daily, not live. When a question asks about the price "now", "right now",
+"currently" or "today", do not decline: use the latest trading day in the data, and
+say in answer that live prices are not available and which date the closing price is
+from. A price at a particular time of day cannot be answered.
+Unless the question asks for a population statistic, standard deviation, variance,
+volatility, Sharpe ratio, covariance and beta use the sample convention: ddof=1, the
+pandas default. NumPy defaults to ddof=0, so pass ddof=1 explicitly. Require enough non-null samples
 for the requested window. Do not replace missing fundamentals with zero or
 invent unavailable data. Current fundamentals are a retrieval-time snapshot, not historical
 point-in-time data. Historical results are not forecasts.

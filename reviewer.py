@@ -64,23 +64,31 @@ selection only on training data, avoiding target contamination and future joins,
 and using point-in-time fundamentals. Current Yahoo financials are retrieval-time
 snapshots and cannot support historical fundamental signals. Respect dates and
 provenance, and reject an analysis requiring unavailable point-in-time data.
-4. Numerical meaning: date alignment across assets, consistent adjusted prices,
+4. Numerical meaning: date alignment across assets, the right price column,
 return denominators and compounding versus summation, units and annualization,
 nonzero denominators, sufficient samples, null handling, and the correct as_of.
 Standard deviation, variance, volatility, Sharpe ratio, covariance and beta use the
 sample convention (ddof=1) unless the question asks for a population statistic.
 Yahoo Close is split-adjusted but not dividend-adjusted; Adj Close accounts for
-both. Do not substitute unavailable data or fabricated numeric constants for
+both. Unless the question names one, Close is correct for a price itself (now or on
+a date, compared, highest, lowest or average, days above a price, a dollar change with
+any percentage beside it, the value of shares held), and Adj Close is correct for
+returns, percentage changes, growth of an investment, volatility, drawdown,
+correlation, beta, moving averages and other indicators. Reject the wrong one.
+Do not substitute unavailable data or fabricated numeric constants for
 the calculation. Require reads of the listed Parquet data and finite numerical
 JSON output (answer, value, unit, as_of) as the authoritative result. Report
 unsupported columns or syntactically invalid programs as other findings.
 
 5. Answering the exact question: reject a program that replaces the requested
 company, period, date, window, or measure with a different one, even when its
-answer text admits it. A program that only prints {"cannot_answer": "reason"} is
-the correct result when the supplied schemas and coverage cannot support the exact
-question, and it needs no Parquet reads or numeric fields. Approve it after
-confirming that, and reject it when the supplied data can answer the question.
+answer text admits it. Prices are daily, so the latest trading day in the data is the
+correct reading of a price "now" or "today" when the answer says that live prices
+are not available and gives the date; that is not a substitution.
+A program that only prints {"cannot_answer": "reason"} is the correct result when the
+supplied schemas and coverage cannot support the exact question, and it needs no
+Parquet reads or numeric fields. Approve it after confirming that, and reject it when
+the supplied data can answer the question.
 Reject code that guesses the meaning of a text column described as unclear, or that
 strips symbols or drops values to force it into numbers or dates.
 

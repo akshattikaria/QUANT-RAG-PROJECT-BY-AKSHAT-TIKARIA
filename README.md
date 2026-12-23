@@ -157,8 +157,9 @@ runtime-error repairs must both pass fresh review. `QUANT_RAG_MAX_ATTEMPTS` boun
 the total number of generated candidates,
 including review rejections; there is no unbounded reviewer retry loop. A reply
 in the wrong format is requested once more, and an approval that still lists a
-flaw counts as a rejection. An unavailable reviewer or a second
-malformed verdict stops the analysis without executing that candidate. There is no option to bypass review for live CLI or API queries.
+flaw counts as a rejection. An unavailable reviewer or a second malformed verdict
+stops the analysis without executing that candidate. There is no option to bypass
+review for live CLI or API queries.
 
 Each `reviews` entry contains `attempt`, `code_sha256`, `decision`, `critique`,
 and `findings`. Decisions are `approved`, `revision_required`, or `error`;
@@ -335,6 +336,10 @@ third-party FAISS binaries are not a supported import format.
 
 ## Calculation conventions and limits
 
+- Questions about a price (now, on a date, highest, average, or a dollar change) use
+  `Close`. Returns, percentage changes, risk and indicators use `Adj Close`.
+- Prices are daily. A question about the price "right now" gets the latest close, its
+  date, and a note that live prices are not available.
 - A "30-day moving average" defaults to the latest **30 trading observations**
   of `Adj Close`; request calendar days or `Close` explicitly when needed.
 - Yahoo `Close` is split-adjusted even with `auto_adjust=False`. `Adj Close`
