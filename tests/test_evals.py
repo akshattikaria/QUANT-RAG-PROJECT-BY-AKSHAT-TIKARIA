@@ -18,7 +18,7 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import data_ingestion as ingestion
 from config import Settings
-from evals import run
+from evals import run, unseen
 from evals.grading import grade
 from evals.questions import QUESTIONS, Reference
 from evals.report import summarize
@@ -333,3 +333,12 @@ def test_rate_limits_pause_slow_down_and_retry(
     assert [row["outcome"] for row in rows] == ["no_answer", "correct"]
     assert rows[0]["review_failure"]["text"] == "not json"
     assert rows[0]["review_failure"]["reason"].startswith("JSONDecodeError")
+
+
+def test_unseen_scoring_requires_every_part_and_a_real_decline() -> None:
+    price, change = [unseen.Accepted(337.76)], [unseen.Accepted(-0.0417, "ratio")]
+    assert unseen.score([price], {"close": 337.76, "volume": 5}, "USD") == "correct"
+    assert unseen.score([price, change], [337.76, -4.17], "USD, percent") == "correct"
+    assert unseen.score([price, change], [337.76], "USD") == "wrong"
+    assert unseen.score([price], 338.9, "USD") == "wrong"
+    assert unseen.score([], 1.0, "USD") == "should_have_declined"

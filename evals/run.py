@@ -200,6 +200,7 @@ def run_question(
             "outcome": _grade(question, reference, result.value, result.unit),
             "value": result.value,
             "unit": result.unit,
+            "as_of": result.as_of,
             "answer": result.answer,
             "attempts": result.attempts,
             "code": result.code,
