@@ -386,17 +386,37 @@ def _read_dates(
     )
 
 
-def _explain_text(column: _Column, notes: list[str]) -> None:
-    """Point out a nearly numeric column so one stray cell is easy to fix."""
+def _stray_value(column: _Column) -> Any | None:
+    """Return the first non-number in a column that is mostly numbers."""
     readable = sum(number is not None for number in column.numbers.values())
     if column.is_identifier or not readable or readable * 2 < len(column.values):
-        return
-    odd = next((item for item in column.values if parse_number(item) is None), None)
+        return None
+    return next(
+        (item for item in column.values if column.numbers[(type(item), item)] is None), None
+    )
+
+
+def _explain_text(column: _Column, notes: list[str]) -> None:
+    """Point out a nearly numeric column so one stray cell is easy to fix."""
+    odd = _stray_value(column)
     if odd is not None:
         notes.append(
             f"{_quote(column.name)} was kept as text because some values are not numbers, "
             f"such as {_quote(odd)}."
         )
+
+
+def _unclear_number(column: _Column) -> str | None:
+    """Say why a text column that looks numeric has no safe numeric reading."""
+    if not column.is_numeric:
+        return "some values are not numbers" if _stray_value(column) is not None else None
+    found = [number for number in column.numbers.values() if number]
+    currencies = sorted({number.currency for number in found if number.currency})
+    if len(currencies) > 1:
+        return f"mixes currencies {' and '.join(currencies)}"
+    if len({number.percent for number in found}) > 1:
+        return "only some values have a % sign"
+    return "comma or point decimals"
 
 
 def _hints(columns: Sequence[_Column], readings: Sequence[ColumnReading]) -> str:
@@ -418,7 +438,9 @@ def _hints(columns: Sequence[_Column], readings: Sequence[ColumnReading]) -> str
         for column, reading in zip(columns, readings, strict=True)
         if reading.type == "text" and column.values and not column.is_identifier
     ]
-    unclear_numbers = [column.name for column in kept if column.is_numeric]
+    unclear_numbers = [
+        f"{column.name} ({reason})" for column in kept if (reason := _unclear_number(column))
+    ]
     unclear_dates = [
         column.name
         for column in kept
@@ -440,7 +462,7 @@ def _hints(columns: Sequence[_Column], readings: Sequence[ColumnReading]) -> str
         )
     if unclear_numbers:
         text += (
-            " Unclear numbers kept as text, because of mixed or ambiguous formats: "
+            " Unclear numbers kept as text, which must not be converted or totalled: "
             f"{join(unclear_numbers)}."
         )
     return text

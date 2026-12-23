@@ -80,7 +80,8 @@ answer text admits it. A program that only prints {"cannot_answer": "reason"} is
 the correct result when the supplied schemas and coverage cannot support the exact
 question, and it needs no Parquet reads or numeric fields. Approve it after
 confirming that, and reject it when the supplied data can answer the question.
-Reject code that guesses the meaning of a text column described as unclear.
+Reject code that guesses the meaning of a text column described as unclear, or that
+strips symbols or drops values to force it into numbers or dates.
 
 Execution also enforces a strict AST policy: only pandas, numpy, math, statistics,
 and datetime imports; pd, np, math, json.dumps and DATA_DIR are already supplied.

@@ -286,15 +286,21 @@ def test_excel_titles_and_mixed_dates(store: UploadStore) -> None:
 
 
 def test_model_is_told_which_columns_are_unclear(store: UploadStore) -> None:
-    content = "Due,Price,Code,Units\n03/04/2026,$5,001,1\n05/06/2026,€6,002,2\n"
+    content = (
+        "Due,Price,Rate,Cost,Name,Code,Units\n03/04/2026,$5,5%,100,Ann,001,1\n"
+        "05/06/2026,€6,6,TBC,Bob,002,2\n"
+    )
     read(store, content, "unclear.csv")
     settings = store.snapshot_settings()
     retriever = SchemaRetriever.load(settings.data_dir, settings.index_dir)
     text = retriever.retrieve("Units in unclear.csv")[0].page_content
     assert "could be day/month or month/day: Due." in text
-    assert "mixed or ambiguous formats: Price." in text
+    assert (
+        "must not be converted or totalled: Price (mixes currencies $ and EUR), "
+        "Rate (only some values have a % sign), Cost (some values are not numbers)."
+    ) in text
     # Sample cells are shown to the person but never placed in the model's context.
-    assert "03/04/2026" not in text
+    assert "03/04/2026" not in text and "TBC" not in text
 
 
 def test_long_hints_stay_within_the_description_limit(store: UploadStore) -> None:
