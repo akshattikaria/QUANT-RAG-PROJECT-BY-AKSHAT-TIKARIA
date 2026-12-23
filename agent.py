@@ -12,7 +12,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from typing import TYPE_CHECKING, Any, Protocol
@@ -103,7 +103,15 @@ value must be a finite number, or a nonempty list/dictionary containing only
 finite numbers (nested lists/dictionaries are allowed). Convert NumPy scalars to
 Python numbers. Use json.dumps(..., allow_nan=False). Use the actual last date
 used for price analysis as as_of, or the snapshot date for fundamentals. Preserve
-calculation precision in value. Include numeric interpretation in answer, but
+calculation precision in value. When a question asks how much something dropped,
+rose, gained or lost between two dates, put the signed change in value: always the
+later value minus the earlier value, even when the question says drop or loss, so
+negative means it fell. The question may assume the wrong direction,
+so choose "rose" or "fell" in answer from the calculated sign with a conditional
+expression, then state the size without a minus sign. Never call a rise a drop or
+a gain a loss. A change on one day is measured from the previous trading close, and
+"a month ago" means the same calendar date one month earlier, or the last trading
+day before it. Include numeric interpretation in answer, but
 the value field is the authoritative computed result. Never use today's date
 when the most recent available price has an earlier date.
 
@@ -115,6 +123,18 @@ If a reviewer critique rejects your program, correct every identified flaw using
 the question and schemas. Review rejection consumes an attempt without executing
 the rejected program. Never remove needed safeguards merely to silence a critique.
 """
+
+
+_RISING = frozenset({"rose", "gained", "increased"})
+_WORDS = r"rose|gained|increased|fell|dropped|declined|decreased|lost"
+# Text before "by" may not contain another direction word, so each number is matched
+# with its own verb in "fell from 12 to 10 and then rose by 3".
+_DIRECTION = re.compile(
+    rf"\b(?P<word>{_WORDS})\s+(?:(?:(?!\b(?:{_WORDS})\b)[^.;]){{0,40}}?\bby\s+)?(?:USD\s+)?"
+    r"(?P<minus>[-−]?)[$€£₹]?(?P<minus2>[-−]?)(?P<amount>\d[\d,]*(?:\.\d+)?)"
+    r"(?P<percent>\s*(?:%|percent))?",
+    re.IGNORECASE,
+)
 
 
 class ChatModel(Protocol):
@@ -284,6 +304,43 @@ def _parse_result(output: str) -> dict[str, Any]:
     except ValueError as exc:
         raise ResultValidationError("as_of must be an actual ISO date YYYY-MM-DD") from exc
     return parsed
+
+
+def _numbers(value: Any) -> Iterator[float]:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _numbers(item)
+    else:
+        yield float(value)
+
+
+def _validate_direction(answer: str, value: Any) -> None:
+    """Require words such as "fell by 9.03" to agree with the sign of that number in value."""
+    for match in _DIRECTION.finditer(answer):
+        phrase, amount = " ".join(match[0].split()), match["amount"].replace(",", "")
+        if match["minus"] or match["minus2"]:
+            raise ResultValidationError(
+                f'answer says "{phrase}", which reads as the opposite direction. Choose "rose" or '
+                '"fell" from the sign of the calculated change and state its size without a minus.'
+            )
+        digits = len(amount.partition(".")[2])
+        same = [
+            number
+            for number in _numbers(value)
+            if number
+            and any(
+                math.isclose(round(abs(number) * scale, digits), float(amount), rel_tol=1e-9)
+                for scale in ((1, 100) if match["percent"] else (1,))
+            )
+        ]
+        rising = match["word"].lower() in _RISING
+        if same and all((number > 0) != rising for number in same):
+            raise ResultValidationError(
+                f'answer says "{phrase}" but value holds {same[0]:g} for it. Put the signed '
+                'change, later minus earlier, in value and choose "rose" or "fell" from that sign.'
+            )
 
 
 def _validate_source_date(as_of: str, sources: Sequence[dict[str, Any]]) -> None:
@@ -478,6 +535,7 @@ class QuantAgent:
                     try:
                         parsed = _parse_result(execution.output)
                         _validate_source_date(parsed["as_of"], sources)
+                        _validate_direction(parsed["answer"], parsed["value"])
                     except DeclinedOutput as exc:
                         LOGGER.info("Analysis declined after %d attempt(s)", attempt)
                         raise AnalysisDeclined(exc.reason, reviews=tuple(reviews)) from exc

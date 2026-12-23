@@ -152,7 +152,6 @@ INVALID_RESPONSES: list[Any] = [
     json.dumps({"approved": True, "findings": []}),
     json.dumps({**APPROVED, "findings": None}),
     json.dumps({**APPROVED, "findings": {}}),
-    json.dumps({**APPROVED, "findings": [{"category": "other", "message": "A flaw."}]}),
     json.dumps({"approved": False, "critique": "x", "findings": ["A flaw."]}),
     json.dumps({"approved": False, "critique": "x", "findings": [{"message": "A flaw."}]}),
     json.dumps(
@@ -220,6 +219,15 @@ def test_maximum_valid_findings_are_preserved() -> None:
     )
     assert record.decision == "revision_required"
     assert len(record.findings) == 8
+
+
+def test_approval_that_lists_a_flaw_counts_as_a_rejection() -> None:
+    finding = {"category": "other", "message": "November 2026 is covered; calculate it."}
+    model = ScriptedReviewerModel([json.dumps({**APPROVED, "findings": [finding]})])
+    record = ReviewerAgent(model).review("Average price", CODE, CONTEXT, attempt=1)
+    assert record.decision == "revision_required"
+    assert record.findings[0].message == finding["message"]
+    assert len(model.calls) == 1
 
 
 @pytest.mark.parametrize("approved", [True, False])

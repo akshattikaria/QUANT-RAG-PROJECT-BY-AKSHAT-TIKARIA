@@ -17,7 +17,13 @@ import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage
 
-from agent import AgentError, AnalysisDeclined, QuantAgent
+from agent import (
+    AgentError,
+    AnalysisDeclined,
+    QuantAgent,
+    ResultValidationError,
+    _validate_direction,
+)
 from reviewer import ReviewerAgent, ReviewRecord
 
 
@@ -619,3 +625,49 @@ def test_malformed_declines_are_repaired_not_shown(output: dict[str, Any]) -> No
         reviewer=approving_reviewer(),
     )
     assert agent.answer("AAPL").attempts == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "value"),
+    [
+        ("Apple dropped by -9.03 USD today.", {"drop_today": -9.03}),
+        ("The investment fell by $-23.00.", -23.0035),
+        ("Microsoft rose by 16.90 USD.", -16.902),
+        ("Apple fell 9.03 USD today.", 9.029998),
+        ("Tesla declined by 14.52%.", 0.14523),
+        ("It fell from 12 to 10 and then rose by 3.00.", [-3.0]),
+    ],
+)
+def test_direction_words_must_match_the_calculated_sign(answer: str, value: Any) -> None:
+    with pytest.raises(ResultValidationError, match="answer says"):
+        _validate_direction(answer, value)
+
+
+@pytest.mark.parametrize(
+    ("answer", "value"),
+    [
+        ("Apple rose by 9.03 today and fell by 14.69 over a month.", [9.029998, -14.69000244]),
+        ("Total units increased by 3.64% from January.", 3.6363),
+        ("Tesla fell 14.52% on 2026-07-23.", -0.14523),
+        ("It dropped by 1,234.50 dollars.", -1234.5),
+        ("Volatility is 0.35; Tesla is riskier.", 0.35),
+        ("Spend rose by about a third; the total is 40.", -40),
+    ],
+)
+def test_direction_check_accepts_consistent_answers(answer: str, value: Any) -> None:
+    _validate_direction(answer, value)
+
+
+def test_wrong_direction_is_sent_back_for_repair() -> None:
+    def output(answer: str) -> StubExecution:
+        payload = {"answer": answer, "value": 9.03, "unit": "USD", "as_of": "2026-01-02"}
+        return StubExecution(True, json.dumps(payload))
+
+    writer = ScriptedModel(["first program", "repaired program"])
+    sandbox = ScriptedSandbox([output("Apple dropped by 9.03."), output("Apple rose by 9.03.")])
+    result = QuantAgent(writer, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "How much did AAPL drop?"
+    )
+    assert result.answer == "Apple rose by 9.03."
+    assert result.attempts == 2
+    assert "signed change" in str(writer.calls[1][-1].content)

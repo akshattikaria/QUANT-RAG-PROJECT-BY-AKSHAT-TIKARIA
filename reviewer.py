@@ -26,7 +26,8 @@ REVIEWER_PROMPT = """You are the independent Quant-RAG Reviewer Agent.
 Review the candidate Python program for quantitative logic errors before it can
 execute. You are not its author and cannot execute code or call tools. Return
 only one JSON object with exactly these fields:
-{"approved": true, "critique": "Concise review conclusion", "findings": []}
+{"critique": "Concise review conclusion", "findings": [], "approved": true}
+Write them in this order, so approved is decided last and agrees with the rest.
 When corrections are required set approved=false and provide 1 to 8 findings,
 each with exactly {"category": "lookahead_bias|rolling_window|data_leakage|other",
 "message": "Concrete flaw and actionable correction"}. Use one actual category
@@ -101,7 +102,8 @@ MAX_REVIEW_REPLIES = 2
 _FORMAT_REMINDER = (
     "Your previous reply was discarded because it did not match the required format. "
     "Review the same payload again and return only one JSON object with exactly the "
-    "fields approved, critique and findings. All three are required."
+    "fields critique, findings and approved, in that order. All three are required. "
+    "Approval needs an empty findings list; rejection needs at least one finding."
 )
 
 
@@ -243,7 +245,8 @@ def _parse_review(response: Any, *, code: str, attempt: int) -> ReviewRecord:
     return ReviewRecord(
         attempt=attempt,
         code_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest(),
-        decision="approved" if parsed["approved"] else "revision_required",
+        # An approval that still lists a flaw contradicts itself, so the flaw wins.
+        decision="approved" if parsed["approved"] and not findings else "revision_required",
         critique=parsed["critique"],
         findings=tuple(ReviewFinding(**item) for item in findings),
     )
