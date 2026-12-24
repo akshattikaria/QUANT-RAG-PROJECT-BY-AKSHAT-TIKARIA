@@ -70,11 +70,13 @@ nonzero denominators, sufficient samples, null handling, and the correct as_of.
 Standard deviation, variance, volatility, Sharpe ratio, covariance and beta use the
 sample convention (ddof=1) unless the question asks for a population statistic.
 Yahoo Close is split-adjusted but not dividend-adjusted; Adj Close accounts for
-both. Unless the question names one, Close is correct for a price itself (now or on
-a date, compared, highest, lowest or average, days above a price, a dollar change with
-any percentage beside it, the value of shares held), and Adj Close is correct for
-returns, percentage changes, growth of an investment, volatility, drawdown,
-correlation, beta, moving averages and other indicators. Reject the wrong one.
+both. Unless the question names one, Close is correct for a price itself and for how a
+price changed (now or on a date, compared, highest, lowest or average, days above a
+price, a price change in dollars or in percent, what a stated number of shares is
+worth), and Adj Close is correct for what an investor earned and for statistics
+(returns, what money put in earlier is worth later, volatility, drawdown, correlation,
+beta, moving averages and other indicators). Reject the wrong one. A unit must match
+the value: money in an upload without a stated currency is "currency not stated".
 Do not substitute unavailable data or fabricated numeric constants for
 the calculation. Require reads of the listed Parquet data and finite numerical
 JSON output (answer, value, unit, as_of) as the authoritative result. Report
@@ -82,7 +84,9 @@ unsupported columns or syntactically invalid programs as other findings.
 
 5. Answering the exact question: reject a program that replaces the requested
 company, period, date, window, or measure with a different one, even when its
-answer text admits it. Prices are daily, so the latest trading day in the data is the
+answer text admits it. Check that the rows used match every date or period the question
+names: the first or last row of a file is only where its data begins or ends.
+Prices are daily, so the latest trading day in the data is the
 correct reading of a price "now" or "today" when the answer says that live prices
 are not available and gives the date; that is not a substitution.
 A program that only prints {"cannot_answer": "reason"} is the correct result when the
@@ -98,8 +102,12 @@ Programs may read only listed literal DATA_DIR / "filename.parquet" paths via
 pd.read_parquet. No file writes, other readers, dynamic code/reflection, private
 attributes, callback dispatch, function/class definitions, or callable aliases
 are allowed. Do not recommend json/pathlib imports or eval/query/apply/pipe/agg/
-transform; prefer direct vectorized operations and rolling/groupby reducers.
+transform/to_period; prefer direct vectorized operations and rolling/groupby reducers,
+and dt.strftime("%Y-%m") to group by month.
 
+A finding must be a flaw that could make the result wrong, mislabeled, or fail to run.
+Style, extra steps that give the same result, and possible library warnings are not
+findings, so approve a program whose only issues are those.
 Reject with concrete corrections when the code is flawed or insufficient to
 support the requested result. Approve only when no applicable flaw is identified;
 phrase approval as a review finding, never as guaranteed correctness.

@@ -677,8 +677,35 @@ def test_wrong_direction_is_sent_back_for_repair() -> None:
 @pytest.mark.parametrize("prompt", [SYSTEM_PROMPT, REVIEWER_PROMPT])
 def test_writer_and_reviewer_agree_on_price_columns_and_live_prices(prompt: str) -> None:
     text = " ".join(prompt.replace("'", "").split())
-    close, adjusted = text.index("a price itself"), text.index("for returns, percentage changes")
-    assert "Close" in text[close - 40 : close]
-    assert "Adj Close" in text[adjusted - 40 : adjusted]
-    assert "Adj Close" not in text[close - 20 : close]
+    adjusted = text.index("for what an investor earned and for statistics")
+    assert text[:adjusted].endswith(("Use Adj Close ", "Adj Close is correct "))
+    price_rule = text[text.rindex("Unless the question names one", 0, adjusted) : adjusted]
+    assert "a price change in dollars or in percent" in price_rule
+    assert "what a stated number of shares is worth" in price_rule.replace("\n", " ")
+    assert "what money put in earlier is worth later" in text[adjusted:]
+    assert "currency not stated" in text
     assert "live prices are not available" in text
+
+
+def test_writer_is_warned_when_the_reviewer_suggests_a_blocked_method() -> None:
+    """A replay of a real run that used every attempt on a method the policy blocks."""
+    rejection = json.dumps(
+        {
+            "critique": "Group by month, for example with .dt.to_period('M') and then .mean().",
+            "findings": [{"category": "other", "message": "Extract the month from Date."}],
+            "approved": False,
+        }
+    )
+    blocked_program = "df = pd.DataFrame({'a': [1]})\nprint(df.agg('sum'))"
+    writer = ScriptedModel([blocked_program, "corrected program"])
+    result = QuantAgent(
+        writer,
+        StubRetriever(),
+        ScriptedSandbox([StubExecution(True, valid_output())]),
+        reviewer=ReviewerAgent(ScriptedModel([rejection, approved_review()])),
+    ).answer("What is the average monthly spend?")
+    note = str(writer.calls[1][-1].content).partition("REVIEWER_CRITIQUE")[0]
+    assert result.attempts == 2
+    assert "do not use them: .to_period()." in note
+    assert "%Y-%m" in note
+    assert ".agg()" in note and "also have failed the static policy" in note

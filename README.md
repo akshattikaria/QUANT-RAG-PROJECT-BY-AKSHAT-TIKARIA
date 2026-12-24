@@ -150,8 +150,9 @@ units, missing observations, and the requested calculation convention. The
 reviewer has no REPL or other tools; its output is a concise verdict and concrete
 corrections, rather than another answer to the user's financial question.
 
-A rejected script is never executed. Its critique returns to the writer, and
-the replacement must pass a fresh review. After approval, the script must also
+A rejected script is never executed. Its critique returns to the writer, with a note
+naming any suggested method that the security gate blocks, and the replacement must
+pass a fresh review. After approval, the script must also
 pass the deterministic AST security gate described below. Static-policy and
 runtime-error repairs must both pass fresh review. `QUANT_RAG_MAX_ATTEMPTS` bounds
 the total number of generated candidates,
@@ -336,8 +337,9 @@ third-party FAISS binaries are not a supported import format.
 
 ## Calculation conventions and limits
 
-- Questions about a price (now, on a date, highest, average, or a dollar change) use
-  `Close`. Returns, percentage changes, risk and indicators use `Adj Close`.
+- Questions about a price (now, on a date, highest, average, or how much it changed) use
+  `Close`. Questions about what an investor earned (returns, what an earlier investment
+  is worth now), risk and indicators use `Adj Close`, which counts dividends.
 - Prices are daily. A question about the price "right now" gets the latest close, its
   date, and a note that live prices are not available.
 - A "30-day moving average" defaults to the latest **30 trading observations**

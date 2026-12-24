@@ -931,6 +931,15 @@ class _Policy(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def blocked_methods(text: str, limit: int = 8) -> list[str]:
+    """Name the ``.method()`` calls mentioned in prose that generated code may not use."""
+    allowed = _METHODS.union(
+        *({call.rpartition(".")[2] for call in calls} for calls in _MODULE_CALLS.values())
+    )
+    named = dict.fromkeys(re.findall(r"\.([A-Za-z_]\w{0,39})\(", text))
+    return [name for name in named if name not in allowed][:limit]
+
+
 def validate_code(code: str, allowed_files: Sequence[str]) -> None:
     """Reject prohibited capabilities before any worker, container, or script runs.
 

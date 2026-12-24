@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from code_policy import StaticAnalysisError, validate_code
+from code_policy import StaticAnalysisError, blocked_methods, validate_code
 
 FILES = ["prices.parquet", "portfolio.parquet"]
 
@@ -449,3 +449,12 @@ def test_rejections_name_the_blocked_call_so_it_can_be_replaced(code: str, block
     with pytest.raises(StaticAnalysisError) as rejected:
         validate_code(code, FILES)
     assert blocked in str(rejected.value)
+
+
+def test_blocked_methods_names_only_calls_the_policy_rejects() -> None:
+    advice = (
+        "Use .dt.to_period('M') or .dt.strftime('%Y-%m'), pd.to_datetime(x), np.linalg.norm(y), "
+        "json.dumps(z) and df.groupby('a').agg(f).sum(), then .to_period('Q')."
+    )
+    assert blocked_methods(advice) == ["to_period", "agg"]
+    assert blocked_methods("The window is one row too long.") == []
