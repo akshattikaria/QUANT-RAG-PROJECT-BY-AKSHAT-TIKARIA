@@ -119,7 +119,8 @@ Otherwise print exactly ONE JSON object, with no other output, with these exact 
 value must be a finite number, or a nonempty list/dictionary containing only
 finite numbers (nested lists/dictionaries are allowed). Convert NumPy scalars to
 Python numbers. unit is never empty: use the currency the schema states, "%" for a
-percentage, "ratio" for a pure number such as a Sharpe ratio, beta, correlation or
+percentage already multiplied by 100 (value 23.85, never 0.2385, and state "23.85%" in
+answer too), "ratio" for a pure number such as a Sharpe ratio, beta, correlation or
 RSI, the thing counted such as "shares" or "days", or "currency not stated" for money
 whose currency the schema does not supply. Never assume USD.
 Use json.dumps(..., allow_nan=False). Use the actual last date
@@ -156,6 +157,7 @@ _DIRECTION = re.compile(
     r"(?P<percent>\s*(?:%|percent))?",
     re.IGNORECASE,
 )
+_PERCENTAGE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:%|percent)", re.IGNORECASE)
 
 
 class ChatModel(Protocol):
@@ -362,6 +364,30 @@ def _validate_direction(answer: str, value: Any) -> None:
                 f'answer says "{phrase}" but value holds {same[0]:g} for it. Put the signed '
                 'change, later minus earlier, in value and choose "rose" or "fell" from that sign.'
             )
+
+
+def _validate_percent(answer: str, value: Any, unit: str) -> None:
+    """Reject 0.2385 labelled "%" when the calculated percentage is 23.85."""
+    if "%" not in unit and "percent" not in unit.lower():
+        return
+    numbers = [abs(number) for number in _numbers(value) if number]
+    stated = [match[1].replace(",", "") for match in _PERCENTAGE.finditer(answer)]
+
+    def shows(scale: int) -> bool:
+        return any(
+            float(text) > 0
+            and math.isclose(
+                round(number * scale, len(text.partition(".")[2])), float(text), rel_tol=1e-9
+            )
+            for text in stated
+            for number in numbers
+        )
+
+    if numbers and not shows(1) and (shows(100) or max(numbers) < 1):
+        raise ResultValidationError(
+            f'unit is "{unit}" but value holds {numbers[0]:g}. A percentage must already be '
+            "multiplied by 100 in value, and answer must state the same number followed by %."
+        )
 
 
 def _validate_source_date(as_of: str, sources: Sequence[dict[str, Any]]) -> None:
@@ -577,6 +603,7 @@ class QuantAgent:
                         parsed = _parse_result(execution.output)
                         _validate_source_date(parsed["as_of"], sources)
                         _validate_direction(parsed["answer"], parsed["value"])
+                        _validate_percent(parsed["answer"], parsed["value"], parsed["unit"])
                     except DeclinedOutput as exc:
                         LOGGER.info("Analysis declined after %d attempt(s)", attempt)
                         raise AnalysisDeclined(exc.reason, reviews=tuple(reviews)) from exc

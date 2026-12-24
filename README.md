@@ -350,6 +350,7 @@ third-party FAISS binaries are not a supported import format.
   (`ddof=1`) unless the question asks for a population statistic.
 - A change is the later value minus the earlier one, so a negative number means a fall.
   Answers whose wording contradicts that sign are sent back for repair.
+- A value labelled `%` is already multiplied by 100. A fraction labelled `%` is sent back.
 - `as_of` identifies the observation/snapshot used, not necessarily today's date.
   Fundamentals are current snapshots, unsuitable for historical point-in-time
   backtests. Financial reporting currency can differ from quote currency.

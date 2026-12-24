@@ -154,9 +154,7 @@ INVALID_RESPONSES: list[Any] = [
     json.dumps({**APPROVED, "findings": {}}),
     json.dumps({"approved": False, "critique": "x", "findings": ["A flaw."]}),
     json.dumps({"approved": False, "critique": "x", "findings": [{"message": "A flaw."}]}),
-    json.dumps(
-        {"approved": False, "critique": "x", "findings": [{"category": "unknown", "message": "x"}]}
-    ),
+    json.dumps({"approved": False, "critique": "x", "findings": [{"category": 7, "message": "x"}]}),
     json.dumps(
         {"approved": False, "critique": "x", "findings": [{"category": "other", "message": " "}]}
     ),
@@ -241,3 +239,12 @@ def test_incomplete_reply_is_asked_for_again_with_the_same_evidence(approved: bo
     first, second = model.calls
     assert second[:2] == first
     assert "critique" in str(second[2].content)
+
+
+def test_invented_category_keeps_the_rejection_as_other() -> None:
+    """Seen on Gemini: a correct catch was discarded because of its label."""
+    finding = {"category": "numerical_meaning", "message": "Multiply by 100 when unit is %."}
+    reply = json.dumps({"critique": "Unit mismatch.", "findings": [finding], "approved": False})
+    record = ReviewerAgent(ScriptedReviewerModel([reply])).review("q", "code", [], attempt=1)
+    assert record.decision == "revision_required"
+    assert record.findings[0].category == "other"

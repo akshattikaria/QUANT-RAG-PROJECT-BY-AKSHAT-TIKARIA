@@ -24,6 +24,7 @@ from agent import (
     QuantAgent,
     ResultValidationError,
     _validate_direction,
+    _validate_percent,
 )
 from reviewer import REVIEWER_PROMPT, ReviewerAgent, ReviewRecord
 
@@ -709,3 +710,45 @@ def test_writer_is_warned_when_the_reviewer_suggests_a_blocked_method() -> None:
     assert "do not use them: .to_period()." in note
     assert "%Y-%m" in note
     assert ".agg()" in note and "also have failed the static policy" in note
+
+
+@pytest.mark.parametrize(
+    ("answer", "value", "unit"),
+    [
+        ("The total return is 0.238487 or 23.85%.", 0.23848667, "%"),
+        ("The maximum drawdown is -38.96%.", -0.38960162, "percent"),
+        ("Total returns using dividend-adjusted prices.", {"AAPL": 0.2385, "MSFT": -0.0618}, "%"),
+        ("The return was 120.00%.", 1.2, "%"),
+    ],
+)
+def test_a_fraction_cannot_be_labelled_as_a_percentage(answer: str, value: Any, unit: str) -> None:
+    with pytest.raises(ResultValidationError, match="multiplied by 100"):
+        _validate_percent(answer, value, unit)
+
+
+@pytest.mark.parametrize(
+    ("answer", "value", "unit"),
+    [
+        ("The total return is 23.85%.", 23.848667, "%"),
+        ("Total returns over the period.", {"AAPL": 23.85, "MSFT": -6.18}, "%"),
+        ("The price rose by 0.45% on the day.", 0.4512, "%"),
+        ("The annualized volatility is 48.52%.", 0.4852, "ratio"),
+        ("There was no change.", 0.0, "%"),
+    ],
+)
+def test_percent_check_accepts_matching_labels(answer: str, value: Any, unit: str) -> None:
+    _validate_percent(answer, value, unit)
+
+
+def test_mislabelled_percentage_is_sent_back_for_repair() -> None:
+    def output(value: float) -> StubExecution:
+        payload = {"answer": "It is 23.85%.", "value": value, "unit": "%", "as_of": "2026-01-02"}
+        return StubExecution(True, json.dumps(payload))
+
+    writer = ScriptedModel(["first program", "repaired program"])
+    sandbox = ScriptedSandbox([output(0.2385), output(23.85)])
+    result = QuantAgent(writer, StubRetriever(), sandbox, reviewer=approving_reviewer()).answer(
+        "What is AAPL's total return?"
+    )
+    assert (result.value, result.attempts) == (23.85, 2)
+    assert "multiplied by 100" in str(writer.calls[1][-1].content)

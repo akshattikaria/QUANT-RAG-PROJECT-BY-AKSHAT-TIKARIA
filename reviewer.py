@@ -20,6 +20,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 LOGGER = logging.getLogger(__name__)
 MAX_REVIEW_RESPONSE_CHARS = 20_000
 type FindingCategory = Literal["lookahead_bias", "rolling_window", "data_leakage", "other"]
+_CATEGORIES = ("lookahead_bias", "rolling_window", "data_leakage", "other")
 type ReviewDecision = Literal["approved", "revision_required", "error"]
 
 REVIEWER_PROMPT = """You are the independent Quant-RAG Reviewer Agent.
@@ -76,7 +77,8 @@ price, a price change in dollars or in percent, what a stated number of shares i
 worth), and Adj Close is correct for what an investor earned and for statistics
 (returns, what money put in earlier is worth later, volatility, drawdown, correlation,
 beta, moving averages and other indicators). Reject the wrong one. A unit must match
-the value: money in an upload without a stated currency is "currency not stated".
+the value: money in an upload without a stated currency is "currency not stated",
+and "%" needs a value already multiplied by 100, such as 23.85 and never 0.2385.
 Do not substitute unavailable data or fabricated numeric constants for
 the calculation. Require reads of the listed Parquet data and finite numerical
 JSON output (answer, value, unit, as_of) as the authoritative result. Report
@@ -139,7 +141,7 @@ class ReviewFinding:
     message: str
 
     def __post_init__(self) -> None:
-        if self.category not in {"lookahead_bias", "rolling_window", "data_leakage", "other"}:
+        if self.category not in _CATEGORIES:
             raise ValueError("Invalid review finding category")
         if (
             not isinstance(self.message, str)
@@ -258,6 +260,10 @@ def _parse_review(response: Any, *, code: str, attempt: int) -> ReviewRecord:
         raise ValueError("Invalid reviewer findings")
     if any(not isinstance(item, dict) or set(item) != {"category", "message"} for item in findings):
         raise ValueError("Invalid reviewer finding fields")
+    for item in findings:
+        # A real flaw filed under an invented label must not discard the rejection.
+        if isinstance(item["category"], str) and item["category"] not in _CATEGORIES:
+            item["category"] = "other"
     return ReviewRecord(
         attempt=attempt,
         code_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest(),
