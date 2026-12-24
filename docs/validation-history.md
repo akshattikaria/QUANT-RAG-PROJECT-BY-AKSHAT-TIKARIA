@@ -1,4 +1,7 @@
-# Validation record
+# Validation history
+
+A log of checks made while earlier versions were built. Test counts and results here are out
+of date. For current accuracy, see the [README](../README.md#how-accurate-is-it).
 
 ## Independent quantitative reviewer
 
