@@ -10,6 +10,8 @@ check. If the data can't answer the question, the app says so instead of guessin
 **[Try the live demo](https://akshattikaria.github.io/QUANT-RAG-PROJECT-BY-AKSHAT-TIKARIA/)**.
 It runs in your browser, and the examples need no key or sign-up.
 
+[![Watch the 1-minute demo video: ask a spreadsheet, then check the answer](docs/images/video.png)](https://akshattikaria.github.io/QUANT-RAG-PROJECT-BY-AKSHAT-TIKARIA/demo/quant-rag-demo.mp4)
+
 ![The app answering "What are my AAPL, MSFT and TSLA shares in holdings.csv worth in total?" with 16,112.14 USD](docs/images/answer.png)
 
 | Question | Answer |

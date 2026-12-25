@@ -75,7 +75,7 @@ demo-files:
 	rm -rf frontend/public/demo
 	mkdir -p frontend/public/demo
 	cp agent.py reviewer.py retriever.py code_policy.py sandbox.py sandbox_worker.py demo/browser_agent.py demo/worker.js demo/examples.json frontend/public/demo/
-	cp -R demo/datasets demo/data frontend/public/demo/
+	cp -R demo/datasets demo/data docs/video/quant-rag-demo.mp4 frontend/public/demo/
 
 demo: demo-files
 	QUANT_RAG_DEMO=1 npm --prefix frontend run build
