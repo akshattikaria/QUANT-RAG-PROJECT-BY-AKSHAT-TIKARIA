@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { numericRows, parseAnalysisResult, parseDatasets, parseFailureReviews, parseReviews } from "../lib/contracts";
+import { formatNumber, numericRows, parseAnalysisResult, parseDatasets, parseFailureReviews, parseReviews } from "../lib/contracts";
 
 const approval = {
   attempt: 2,
@@ -45,6 +45,15 @@ test("rejects non-numeric, non-finite, empty and excessively nested results", ()
   for (const value of [null, true, "2", [], {}, NaN, Infinity, { A: [2, false] }, deep]) {
     assert.throws(() => parseAnalysisResult({ ...fixture, value }), /Invalid analysis/);
   }
+});
+
+test("numbers are rounded for display without hiding small values", () => {
+  for (const [value, unit, shown] of [
+    [963.96478339592, "USD", "963.96"], [1234.5, "₹", "1,234.50"], [3550, "currency not stated", "3,550"],
+    [3357753737216, "USD", "3,357,753,737,216"], [-20.790008544921875, "USD", "-20.79"],
+    [23.848666707622357, "%", "23.85"], [23.5, "%", "23.5"], [0.3527116419531685, "ratio", "0.3527"],
+    [250, "days", "250"], [0.0042, "USD", "0.0042"], [-0.009161797815163313, "ratio", "-0.00916"], [0, "USD", "0"],
+  ] as const) assert.equal(formatNumber(value, unit), shown);
 });
 
 test("rejects malformed provenance and impossible dates", () => {

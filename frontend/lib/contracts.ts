@@ -228,6 +228,16 @@ export function numericRows(value: NumericValue, path = "Result"): { label: stri
   return Object.entries(value).flatMap(([key, item]) => numericRows(item, path === "Result" ? key : `${path} / ${key}`));
 }
 
-export function formatNumber(value: number): string {
-  return new Intl.NumberFormat("en-US", { maximumSignificantDigits: 12 }).format(value);
+/** Round for display only: money and percentages to 2 decimals, anything else to at most 4. */
+export function formatNumber(value: number, unit = ""): string {
+  // A tiny value keeps three digits, so that it never appears as zero.
+  if (value !== 0 && Math.abs(value) < 0.01) {
+    return new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 }).format(value);
+  }
+  const money = /^[A-Z]{3}$|[$€£₹¥]|^currency not stated$/.test(unit.trim());
+  const percent = /%|percent/i.test(unit);
+  return new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: money && !Number.isInteger(value) ? 2 : 0,
+    maximumFractionDigits: money || percent ? 2 : 4,
+  }).format(value);
 }

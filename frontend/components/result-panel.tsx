@@ -28,8 +28,8 @@ export function ResultPanel({ result }: { result: AnalysisResult }) {
   return <section className="result-panel" aria-labelledby="result-heading">
     <div className="result-topline"><h2 id="result-heading"><span className="answer-check"><Icon name="check" size={14}/></span>Your answer</h2><button type="button" className="text-button save-button" onClick={() => download(result)}><Icon name="download" size={15}/><span>Save result</span></button></div>
     <p className="result-question">{result.query}</p>
-    {typeof result.value === "number" ? <div className="answer-value"><strong title={String(result.value)}>{formatNumber(result.value)}</strong><span>{result.unit}</span></div> :
-      <div className="numeric-table"><table><thead><tr><th scope="col">Measure</th><th scope="col">Value <span>({result.unit})</span></th></tr></thead><tbody>{rows.map((row) => <tr key={row.label}><th scope="row">{row.label}</th><td title={String(row.value)}>{formatNumber(row.value)}</td></tr>)}</tbody></table></div>}
+    {typeof result.value === "number" ? <div className="answer-value"><strong title={String(result.value)}>{formatNumber(result.value, result.unit)}</strong><span>{result.unit}</span></div> :
+      <div className="numeric-table"><table><thead><tr><th scope="col">Measure</th><th scope="col">Value <span>({result.unit})</span></th></tr></thead><tbody>{rows.map((row) => <tr key={row.label}><th scope="row">{row.label}</th><td title={String(row.value)}>{formatNumber(row.value, result.unit)}</td></tr>)}</tbody></table></div>}
     <p className="result-answer">{result.answer}</p>
     <div className="result-meta"><span><Icon name="clock" size={14}/>As of {result.as_of}</span><span><Icon name="check" size={14}/>Calculated from your data</span></div>
     <div className="answer-details">
@@ -47,7 +47,7 @@ export function ResultPanel({ result }: { result: AnalysisResult }) {
           <code className="source-filename">{String(source.file ?? source.filename ?? "Dataset")}</code>
           {typeof source.sha256 === "string" && <div className="source-hash">File checksum<code>{source.sha256}</code></div>}
         </article>)}</div>
-        <p className="detail-note">The display rounds to 12 significant digits. Save the result for the returned numerical values and full source metadata.</p>
+        <p className="detail-note">Numbers are rounded for display. Save the result for the exact values and full source details.</p>
         <p className="request-id">Request: {result.request_id}</p>
       </details>
     </div>

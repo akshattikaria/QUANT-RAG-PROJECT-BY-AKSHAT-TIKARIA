@@ -7,14 +7,27 @@ AI chatbots can state a wrong number with full confidence. Here the AI doesn't d
 itself: it writes a short program, the program runs on the real data, and you can open it to
 check. If the data can't answer the question, the app says so instead of guessing.
 
+![The app answering "What are my AAPL, MSFT and TSLA shares in holdings.csv worth in total?" with 16,112.14 USD](docs/images/answer.png)
+
 | Question | Answer |
 | --- | --- |
-| "What are my AAPL, MSFT and TSLA shares in holdings.csv worth in total?" | $16,112.14 |
 | "By how much did Marketing's total actual spend exceed its total budget?" | 3,550 (the file names no currency) |
 | "Compare the risk factor of Microsoft and Tesla, which seems more risky?" | Tesla: its price swings are larger (48.5% a year against 35.3%) |
-| "What price was Apple trading at right at 11:30 AM on December 10?" | Declined: the data has daily prices only |
+| "If I had put $1,000 into Microsoft stock on the first trading day of 2026, how much would it have been worth on December 18?" | $963.96, counting dividends |
 
-*Results from test runs on 24 December 2026, with questions and answers shortened.*
+*Results from test runs on 24 and 25 December 2026, with questions and answers shortened.*
+
+<table>
+  <tr>
+    <td width="50%" rowspan="2" valign="top"><b>Open the code behind any answer</b><br><br><img src="docs/images/code.png" alt="Tesla's biggest one-day fall, 14.52%, with the Python program that calculated it"></td>
+    <td width="50%" valign="top"><b>See how it read your spreadsheet</b><br><br><img src="docs/images/upload.png" alt="An uploaded file, showing that ₹1,20,000 was read as 120000 and 4% as 0.04"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>It says no when the data can't answer</b><br><br><img src="docs/images/decline.png" alt="The app declining to give Apple's price at 11:30 AM because it only has daily prices"></td>
+  </tr>
+</table>
+
+*Example files and real stock prices up to 18 December 2026.*
 
 ## How it works
 
