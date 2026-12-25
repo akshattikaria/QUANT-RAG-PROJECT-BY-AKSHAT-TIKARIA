@@ -43,16 +43,19 @@ flowchart LR
 | Test | With AI reviewer | Without |
 | --- | --- | --- |
 | 15 unseen questions, first try | 13/15 | 14/15 |
-| The same 15, after fixes | 15/15 | 15/15 |
+| The same 15, after fixes | 14/15 | 15/15 |
 | 50 project questions, first run | 34/50 | 41/49 |
-| The same 50, after fixes | 49/50 | 50/50 |
+| The same 50, after fixes | 50/50 | 50/50 |
 
 The unseen questions came from a user and a separate AI model, and their accepted answers
 were locked before the first run. **The reviewer has not improved accuracy so far**, and it
 roughly doubles the cost, from about $0.002 to $0.004 a question at paid rates.
 
-These scores are from 24 December 2026. A later change mislabelled some percentages (44/48 in
-a partial run). That is fixed, and a full retest is due. [How it is tested](evals/README.md)
+The "after fixes" scores are from the final retest on 25 December 2026, one run each. The
+fixes were guided by these same questions, so the first tries are the fairer guide to new
+ones. The one miss started an investment on the wrong date, and the reviewer approved it.
+Also, one of the seven project questions it should decline ended in an error message instead
+of a reason, which still counts as a pass. [How it is tested](evals/README.md)
 
 ## Try it
 
