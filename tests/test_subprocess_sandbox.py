@@ -286,3 +286,25 @@ def test_descendants_are_killed_after_worker_exit(source: Path) -> None:
                 return  # The host's process reaper won the race.
         time.sleep(0.02)
     pytest.fail("worker descendant remained alive after cleanup")
+
+
+def test_weekday_month_name_and_text_match_run_in_the_worker(tmp_path: Path) -> None:
+    from sandbox_worker import execute_user_code
+
+    code = (
+        "days = pd.Series(pd.to_datetime(['2026-08-29', '2026-08-30']))\n"
+        "text = pd.Series(['Cold brew', 'Espresso'])\n"
+        "print(json.dumps([days.dt.day_name().tolist(), days.dt.month_name().tolist(),\n"
+        "    days.dt.weekday.tolist(), days.iloc[0].weekday(), days.iloc[0].day_name(),\n"
+        "    int(text.str.contains('cold', case=False).sum())]))\n"
+    )
+    result = execute_user_code(code, tmp_path)
+    assert result["success"], result["error"]
+    assert json.loads(result["output"]) == [
+        ["Saturday", "Sunday"],
+        ["August", "August"],
+        [5, 6],
+        5,
+        "Saturday",
+        1,
+    ]

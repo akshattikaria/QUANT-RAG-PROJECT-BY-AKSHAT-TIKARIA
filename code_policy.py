@@ -383,6 +383,7 @@ _METHODS = frozenset(
         "ceil",
         "clip",
         "combine_first",
+        "contains",
         "copy",
         "corr",
         "count",
@@ -392,6 +393,7 @@ _METHODS = frozenset(
         "cumprod",
         "cumsum",
         "date",
+        "day_name",
         "diff",
         "drop",
         "drop_duplicates",
@@ -432,6 +434,7 @@ _METHODS = frozenset(
         "merge",
         "min",
         "mode",
+        "month_name",
         "nlargest",
         "nsmallest",
         "notna",
@@ -488,6 +491,7 @@ _METHODS = frozenset(
         "value_counts",
         "values",
         "var",
+        "weekday",
         "where",
         "xs",
         "cdf",
@@ -536,6 +540,7 @@ _PROPERTIES = frozenset(
         "size",
         "str",
         "values",
+        "weekday",
         "year",
     }
 )
@@ -777,6 +782,9 @@ class _Policy(ast.NodeVisitor):
                     node,
                     f"Method .{node.func.attr[:60]}() is not on the allowlist; use another way.",
                 )
+            # Their only argument selects a system locale, which no calculation needs.
+            if node.func.attr in {"day_name", "month_name"} and (node.args or node.keywords):
+                _reject(node, f"Use .{node.func.attr}() without arguments.")
         else:
             _reject(node, "Dynamic callable targets are forbidden; use direct numeric operations.")
         self._sensitive_arguments(node, path)

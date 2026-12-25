@@ -458,3 +458,10 @@ def test_blocked_methods_names_only_calls_the_policy_rejects() -> None:
     )
     assert blocked_methods(advice) == ["to_period", "agg"]
     assert blocked_methods("The window is one row too long.") == []
+
+
+@pytest.mark.parametrize("argument", ["'C'", "locale='../../etc/x'"])
+def test_day_and_month_names_cannot_select_a_system_locale(argument: str) -> None:
+    for method in ("day_name", "month_name"):
+        with pytest.raises(StaticAnalysisError, match="without arguments"):
+            validate_code(f"pd.Series([1]).dt.{method}({argument})", FILES)
