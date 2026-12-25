@@ -7,6 +7,9 @@ AI chatbots can state a wrong number with full confidence. Here the AI doesn't d
 itself: it writes a short program, the program runs on the real data, and you can open it to
 check. If the data can't answer the question, the app says so instead of guessing.
 
+**[Try the live demo](https://akshattikaria.github.io/QUANT-RAG-PROJECT-BY-AKSHAT-TIKARIA/)**.
+It runs in your browser, and the examples need no key or sign-up.
+
 ![The app answering "What are my AAPL, MSFT and TSLA shares in holdings.csv worth in total?" with 16,112.14 USD](docs/images/answer.png)
 
 | Question | Answer |
@@ -75,7 +78,7 @@ The "after fixes" scores and the rerun are from 25 December 2026, one run each. 
 were guided by these same questions, so the first tries are the fairer guide to new ones.
 [How it is tested](evals/README.md)
 
-## Try it
+## Run it yourself
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 24, `make`
 and Docker. No Docker? See [local testing without it](docs/setup.md#local-testing-without-docker).

@@ -1,7 +1,7 @@
 # Set up and run
 
 Every install option, command and setting. For the shortest path, see the
-[README](../README.md#try-it).
+[README](../README.md#run-it-yourself).
 
 ## Web application
 

@@ -1,5 +1,7 @@
 # Browser demo
 
+**[Open the demo](https://akshattikaria.github.io/QUANT-RAG-PROJECT-BY-AKSHAT-TIKARIA/)**
+
 A public version of Quant-RAG that needs no server. The project's own Python runs inside the
 visitor's browser using [Pyodide](https://pyodide.org/).
 
