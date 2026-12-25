@@ -107,3 +107,7 @@ Tailwind web app.
 
 **More detail:** [setup](docs/setup.md) · [how it works](docs/how-it-works.md) ·
 [security](docs/security.md) · [deployment](docs/deployment.md) · [accuracy tests](evals/README.md)
+
+## License
+
+[MIT](LICENSE)
