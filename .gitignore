@@ -26,6 +26,9 @@ node_modules/
 .vercel/
 *.tsbuildinfo
 frontend/coverage/
+# Built by `make demo`.
+frontend/out/
+frontend/public/demo/
 frontend/playwright-report/
 frontend/test-results/
 .workspace/

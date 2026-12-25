@@ -106,7 +106,7 @@ Python, FastAPI, LangChain, Gemini, FAISS, Pandas and Docker, with a Next.js, Re
 Tailwind web app.
 
 **More detail:** [setup](docs/setup.md) · [how it works](docs/how-it-works.md) ·
-[security](docs/security.md) · [deployment](docs/deployment.md) · [accuracy tests](evals/README.md)
+[security](docs/security.md) · [browser demo](demo/README.md) · [deployment](docs/deployment.md) · [accuracy tests](evals/README.md)
 
 ## License
 

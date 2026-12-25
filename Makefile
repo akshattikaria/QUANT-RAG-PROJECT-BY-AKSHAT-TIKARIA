@@ -7,7 +7,7 @@ ARGS ?= --help
 API_HOST ?= 127.0.0.1
 SANDBOX_IMAGE ?= quant-rag-sandbox:local
 
-.PHONY: help sync run test check sast sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build eval-check eval-live eval-report
+.PHONY: help sync run test check sast sandbox test-docker test-live clean api api-image frontend-install frontend-dev frontend-check frontend-build eval-check eval-live eval-report demo-files demo
 
 help:
 	@printf '%s\n' \
@@ -19,6 +19,7 @@ help:
 	  'make frontend-dev      Serve the Next.js UI on port 3000' \
 	  'make frontend-check    Check frontend lint, types, and tests' \
 	  'make frontend-build    Build the Vercel-ready frontend' \
+	  'make demo         Build the public browser demo into frontend/out' \
 	  'make test         Run tests without Docker, Yahoo Finance, or API keys' \
 	  'make check        Check lint, formatting, and types' \
 	  'make sast         Scan production Python code with Bandit' \
@@ -42,12 +43,12 @@ test:
 check:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
-	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py column_types.py scripts/clean.py evals
+	$(UV) run --locked mypy api.py api_config.py agent.py code_policy.py config.py data_ingestion.py main.py retriever.py reviewer.py sandbox.py sandbox_worker.py yfinance_cache.py uploads.py column_types.py scripts/clean.py evals demo
 
 # Discover every root application module, plus production helpers recursively.
 # Test fixtures, dependencies, frontend code, and work artifacts are not targets.
 sast:
-	$(UV) run --locked bandit -r $(wildcard *.py) scripts
+	$(UV) run --locked bandit -r $(wildcard *.py) scripts demo
 
 api:
 	$(UV) run --locked uvicorn api:app --host $(API_HOST) --port 9000 --no-access-log
@@ -68,6 +69,16 @@ frontend-check:
 
 frontend-build:
 	npm --prefix frontend run build
+
+# The demo runs these exact Python files in the visitor's browser. No key is involved.
+demo-files:
+	rm -rf frontend/public/demo
+	mkdir -p frontend/public/demo
+	cp agent.py reviewer.py retriever.py code_policy.py sandbox.py sandbox_worker.py demo/browser_agent.py demo/worker.js demo/examples.json frontend/public/demo/
+	cp -R demo/datasets demo/data frontend/public/demo/
+
+demo: demo-files
+	QUANT_RAG_DEMO=1 npm --prefix frontend run build
 
 sandbox:
 	docker build -f Dockerfile.sandbox -t $(SANDBOX_IMAGE) .

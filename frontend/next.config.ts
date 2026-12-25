@@ -15,4 +15,12 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+// `make demo` builds the public demo instead: a static site made only of the *.demo.tsx
+// pages. The private workspace, its server routes and its sign-in are not part of it.
+const demoConfig: NextConfig = {
+  output: "export",
+  pageExtensions: ["demo.tsx"],
+  basePath: process.env.QUANT_RAG_DEMO_BASE_PATH || undefined,
+};
+
+export default process.env.QUANT_RAG_DEMO === "1" ? demoConfig : nextConfig;

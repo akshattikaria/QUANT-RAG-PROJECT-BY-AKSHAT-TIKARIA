@@ -1,0 +1,424 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "recorded_on": "2026-12-25",
+  "examples": [
+    {
+      "label": "Most profitable product",
+      "question": "Which product made the most profit, and how much was it?",
+      "code": "df = pd.read_parquet(\n    DATA_DIR / \"upload_f2c3f64d1ac44f01a1468af13a86791c.parquet\",\n    columns=[\"Date\", \"Product\", \"Units sold\", \"Unit price\", \"Unit cost\"]\n)\ndf = df.sort_values(\"Date\").reset_index(drop=True)\n\ndf[\"Profit\"] = (df[\"Unit price\"] - df[\"Unit cost\"]) * df[\"Units sold\"]\ngrouped = df.groupby(\"Product\")[\"Profit\"].sum().reset_index()\nmax_row = grouped.loc[grouped[\"Profit\"].idxmax()]\ntop_product = str(max_row[\"Product\"])\nmax_profit = float(max_row[\"Profit\"])\n\nlast_date = df[\"Date\"].max().strftime(\"%Y-%m-%d\")\n\nresult = {\n    \"answer\": f\"The product that made the most profit is {top_product} with a total profit of ${max_profit:,.2f}.\",\n    \"value\": max_profit,\n    \"unit\": \"$\",\n    \"as_of\": last_date\n}\n\nprint(json.dumps(result, allow_nan=False))",
+      "result": {
+        "query": "Which product made the most profit, and how much was it?",
+        "answer": "The product that made the most profit is Cappuccino with a total profit of $24,469.56.",
+        "value": 24469.56,
+        "unit": "$",
+        "as_of": "2026-11-30",
+        "attempts": 3,
+        "code": "df = pd.read_parquet(\n    DATA_DIR / \"upload_f2c3f64d1ac44f01a1468af13a86791c.parquet\",\n    columns=[\"Date\", \"Product\", \"Units sold\", \"Unit price\", \"Unit cost\"]\n)\ndf = df.sort_values(\"Date\").reset_index(drop=True)\n\ndf[\"Profit\"] = (df[\"Unit price\"] - df[\"Unit cost\"]) * df[\"Units sold\"]\ngrouped = df.groupby(\"Product\")[\"Profit\"].sum().reset_index()\nmax_row = grouped.loc[grouped[\"Profit\"].idxmax()]\ntop_product = str(max_row[\"Product\"])\nmax_profit = float(max_row[\"Profit\"])\n\nlast_date = df[\"Date\"].max().strftime(\"%Y-%m-%d\")\n\nresult = {\n    \"answer\": f\"The product that made the most profit is {top_product} with a total profit of ${max_profit:,.2f}.\",\n    \"value\": max_profit,\n    \"unit\": \"$\",\n    \"as_of\": last_date\n}\n\nprint(json.dumps(result, allow_nan=False))",
+        "sources": [
+          {
+            "ticker": "UF2C3F64D1AC44F",
+            "kind": "custom",
+            "file": "upload_f2c3f64d1ac44f01a1468af13a86791c.parquet",
+            "format": "parquet",
+            "sha256": "768b8fa8e4167fe59a611b4afe8c90f2b4d3b8be6fc3b48976a8a9e6d8f84032",
+            "rows": 918,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "Product",
+                "dtype": "string",
+                "nullable": true
+              },
+              {
+                "name": "Units sold",
+                "dtype": "int64",
+                "nullable": true
+              },
+              {
+                "name": "Unit price",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "Unit cost",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "coffee-shop-sales.csv",
+            "upload_id": "f2c3f64d1ac44f01a1468af13a86791c",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.166060+00:00",
+            "description": "User-uploaded financial data: coffee-shop-sales.csv. Not verified Yahoo Finance data. Currency written in the file: Unit price in $, Unit cost in $.",
+            "date_column": "Date",
+            "date_start": "2026-07-01",
+            "date_end": "2026-11-30"
+          },
+          {
+            "ticker": "UE3876E2FEF0C4A",
+            "kind": "custom",
+            "file": "upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet",
+            "format": "parquet",
+            "sha256": "7a2c77bc76388e577a5293725b07cd66e419557add6ef9dab9a4389f4a2f6ae4",
+            "rows": 256,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in US dollars",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in British pounds",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Indian rupees",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Japanese yen",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "exchange-rates.csv",
+            "upload_id": "e3876e2fef0c4aa7b9ac635da4e82ab3",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.153327+00:00",
+            "description": "User-uploaded financial data: exchange-rates.csv. Not verified Yahoo Finance data.",
+            "date_column": "Date",
+            "date_start": "2025-12-18",
+            "date_end": "2026-12-18"
+          }
+        ],
+        "reviews": []
+      }
+    },
+    {
+      "label": "Effect of a price rise",
+      "question": "How much did cappuccino profit change from September to October 2026?",
+      "code": "df = pd.read_parquet(DATA_DIR / \"upload_f2c3f64d1ac44f01a1468af13a86791c.parquet\", engine=\"pyarrow\")\n\ndf = df.sort_values(\"Date\")\ndf = df[df[\"Product\"].str.lower() == \"cappuccino\"]\n\ndf[\"Month\"] = df[\"Date\"].dt.strftime(\"%Y-%m\")\ndf[\"Profit\"] = df[\"Units sold\"] * (df[\"Unit price\"] - df[\"Unit cost\"])\n\nmonthly = df.groupby(\"Month\")[\"Profit\"].sum()\n\nsep_profit = monthly.get(\"2026-09\", 0.0)\noct_profit = monthly.get(\"2026-10\", 0.0)\n\nchange = oct_profit - sep_profit\n\ndirection = \"rose\" if change >= 0 else \"fell\"\nabs_change = abs(change)\n\nanswer = f\"Cappuccino profit {direction} by ${abs_change:,.2f} from September to October 2026, moving from ${sep_profit:,.2f} in September to ${oct_profit:,.2f} in October.\"\n\nresult = {\n    \"answer\": answer,\n    \"value\": float(change),\n    \"unit\": \"$\",\n    \"as_of\": \"2026-10-31\"\n}\n\nprint(json.dumps(result, allow_nan=False))",
+      "result": {
+        "query": "How much did cappuccino profit change from September to October 2026?",
+        "answer": "Cappuccino profit rose by $1,446.99 from September to October 2026, moving from $4,233.53 in September to $5,680.52 in October.",
+        "value": 1446.9899999999998,
+        "unit": "$",
+        "as_of": "2026-10-31",
+        "attempts": 1,
+        "code": "df = pd.read_parquet(DATA_DIR / \"upload_f2c3f64d1ac44f01a1468af13a86791c.parquet\", engine=\"pyarrow\")\n\ndf = df.sort_values(\"Date\")\ndf = df[df[\"Product\"].str.lower() == \"cappuccino\"]\n\ndf[\"Month\"] = df[\"Date\"].dt.strftime(\"%Y-%m\")\ndf[\"Profit\"] = df[\"Units sold\"] * (df[\"Unit price\"] - df[\"Unit cost\"])\n\nmonthly = df.groupby(\"Month\")[\"Profit\"].sum()\n\nsep_profit = monthly.get(\"2026-09\", 0.0)\noct_profit = monthly.get(\"2026-10\", 0.0)\n\nchange = oct_profit - sep_profit\n\ndirection = \"rose\" if change >= 0 else \"fell\"\nabs_change = abs(change)\n\nanswer = f\"Cappuccino profit {direction} by ${abs_change:,.2f} from September to October 2026, moving from ${sep_profit:,.2f} in September to ${oct_profit:,.2f} in October.\"\n\nresult = {\n    \"answer\": answer,\n    \"value\": float(change),\n    \"unit\": \"$\",\n    \"as_of\": \"2026-10-31\"\n}\n\nprint(json.dumps(result, allow_nan=False))",
+        "sources": [
+          {
+            "ticker": "UF2C3F64D1AC44F",
+            "kind": "custom",
+            "file": "upload_f2c3f64d1ac44f01a1468af13a86791c.parquet",
+            "format": "parquet",
+            "sha256": "768b8fa8e4167fe59a611b4afe8c90f2b4d3b8be6fc3b48976a8a9e6d8f84032",
+            "rows": 918,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "Product",
+                "dtype": "string",
+                "nullable": true
+              },
+              {
+                "name": "Units sold",
+                "dtype": "int64",
+                "nullable": true
+              },
+              {
+                "name": "Unit price",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "Unit cost",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "coffee-shop-sales.csv",
+            "upload_id": "f2c3f64d1ac44f01a1468af13a86791c",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.166060+00:00",
+            "description": "User-uploaded financial data: coffee-shop-sales.csv. Not verified Yahoo Finance data. Currency written in the file: Unit price in $, Unit cost in $.",
+            "date_column": "Date",
+            "date_start": "2026-07-01",
+            "date_end": "2026-11-30"
+          },
+          {
+            "ticker": "UE3876E2FEF0C4A",
+            "kind": "custom",
+            "file": "upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet",
+            "format": "parquet",
+            "sha256": "7a2c77bc76388e577a5293725b07cd66e419557add6ef9dab9a4389f4a2f6ae4",
+            "rows": 256,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in US dollars",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in British pounds",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Indian rupees",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Japanese yen",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "exchange-rates.csv",
+            "upload_id": "e3876e2fef0c4aa7b9ac635da4e82ab3",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.153327+00:00",
+            "description": "User-uploaded financial data: exchange-rates.csv. Not verified Yahoo Finance data.",
+            "date_column": "Date",
+            "date_start": "2025-12-18",
+            "date_end": "2026-12-18"
+          }
+        ],
+        "reviews": []
+      }
+    },
+    {
+      "label": "Biggest one-day fall",
+      "question": "On which day did the euro fall the most against the Indian rupee, and by what percentage?",
+      "code": "df = pd.read_parquet(\n    DATA_DIR / \"upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet\",\n    columns=[\"Date\", \"1 euro in Indian rupees\"],\n)\n\ndf = df.sort_values(\"Date\").dropna(subset=[\"1 euro in Indian rupees\"])\ndf[\"pct_change\"] = df[\"1 euro in Indian rupees\"].pct_change() * 100\n\nmin_row = df.loc[df[\"pct_change\"].idxmin()]\ndate_str = min_row[\"Date\"].strftime(\"%Y-%m-%d\")\nval = float(min_row[\"pct_change\"])\n\nans_text = f\"On {date_str}, the euro fell the most against the Indian rupee by {abs(val):.2f}%.\"\n\noutput = {\n    \"answer\": ans_text,\n    \"value\": val,\n    \"unit\": \"%\",\n    \"as_of\": date_str,\n}\n\nprint(json.dumps(output, allow_nan=False))",
+      "result": {
+        "query": "On which day did the euro fall the most against the Indian rupee, and by what percentage?",
+        "answer": "On 2026-02-03, the euro fell the most against the Indian rupee by 1.89%.",
+        "value": -1.8871579180386844,
+        "unit": "%",
+        "as_of": "2026-02-03",
+        "attempts": 2,
+        "code": "df = pd.read_parquet(\n    DATA_DIR / \"upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet\",\n    columns=[\"Date\", \"1 euro in Indian rupees\"],\n)\n\ndf = df.sort_values(\"Date\").dropna(subset=[\"1 euro in Indian rupees\"])\ndf[\"pct_change\"] = df[\"1 euro in Indian rupees\"].pct_change() * 100\n\nmin_row = df.loc[df[\"pct_change\"].idxmin()]\ndate_str = min_row[\"Date\"].strftime(\"%Y-%m-%d\")\nval = float(min_row[\"pct_change\"])\n\nans_text = f\"On {date_str}, the euro fell the most against the Indian rupee by {abs(val):.2f}%.\"\n\noutput = {\n    \"answer\": ans_text,\n    \"value\": val,\n    \"unit\": \"%\",\n    \"as_of\": date_str,\n}\n\nprint(json.dumps(output, allow_nan=False))",
+        "sources": [
+          {
+            "ticker": "UE3876E2FEF0C4A",
+            "kind": "custom",
+            "file": "upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet",
+            "format": "parquet",
+            "sha256": "7a2c77bc76388e577a5293725b07cd66e419557add6ef9dab9a4389f4a2f6ae4",
+            "rows": 256,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in US dollars",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in British pounds",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Indian rupees",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Japanese yen",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "exchange-rates.csv",
+            "upload_id": "e3876e2fef0c4aa7b9ac635da4e82ab3",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.153327+00:00",
+            "description": "User-uploaded financial data: exchange-rates.csv. Not verified Yahoo Finance data.",
+            "date_column": "Date",
+            "date_start": "2025-12-18",
+            "date_end": "2026-12-18"
+          },
+          {
+            "ticker": "UF2C3F64D1AC44F",
+            "kind": "custom",
+            "file": "upload_f2c3f64d1ac44f01a1468af13a86791c.parquet",
+            "format": "parquet",
+            "sha256": "768b8fa8e4167fe59a611b4afe8c90f2b4d3b8be6fc3b48976a8a9e6d8f84032",
+            "rows": 918,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "Product",
+                "dtype": "string",
+                "nullable": true
+              },
+              {
+                "name": "Units sold",
+                "dtype": "int64",
+                "nullable": true
+              },
+              {
+                "name": "Unit price",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "Unit cost",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "coffee-shop-sales.csv",
+            "upload_id": "f2c3f64d1ac44f01a1468af13a86791c",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.166060+00:00",
+            "description": "User-uploaded financial data: coffee-shop-sales.csv. Not verified Yahoo Finance data. Currency written in the file: Unit price in $, Unit cost in $.",
+            "date_column": "Date",
+            "date_start": "2026-07-01",
+            "date_end": "2026-11-30"
+          }
+        ],
+        "reviews": []
+      }
+    },
+    {
+      "label": "Dollar volatility",
+      "question": "What is the annualized volatility of the US dollar rate against the euro, using daily returns and 252 trading days?",
+      "code": "df = pd.read_parquet(DATA_DIR / \"upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet\", columns=[\"Date\", \"1 euro in US dollars\"])\ndf = df.sort_values(\"Date\").dropna(subset=[\"1 euro in US dollars\"])\n\n# The rate is \"1 euro in US dollars\", but the question asks for \"the US dollar rate against the euro\".\n# 1 USD in EUR is 1 / (1 euro in US dollars).\nusd_per_eur = 1.0 / df[\"1 euro in US dollars\"]\nlog_returns = np.log(usd_per_eur / usd_per_eur.shift(1)).dropna()\n\ndaily_std = log_returns.std(ddof=1)\nannualized_vol = daily_std * math.sqrt(252) * 100\n\nlast_date = df[\"Date\"].max().strftime(\"%Y-%m-%d\")\nans = {\n    \"answer\": f\"The annualized volatility of the US dollar rate against the euro using daily log returns and 252 trading days is {annualized_vol:.2f}%.\",\n    \"value\": float(annualized_vol),\n    \"unit\": \"%\",\n    \"as_of\": last_date\n}\nprint(json.dumps(ans, allow_nan=False))",
+      "result": {
+        "query": "What is the annualized volatility of the US dollar rate against the euro, using daily returns and 252 trading days?",
+        "answer": "The annualized volatility of the US dollar rate against the euro using daily log returns and 252 trading days is 5.55%.",
+        "value": 5.550982207758377,
+        "unit": "%",
+        "as_of": "2026-12-18",
+        "attempts": 1,
+        "code": "df = pd.read_parquet(DATA_DIR / \"upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet\", columns=[\"Date\", \"1 euro in US dollars\"])\ndf = df.sort_values(\"Date\").dropna(subset=[\"1 euro in US dollars\"])\n\n# The rate is \"1 euro in US dollars\", but the question asks for \"the US dollar rate against the euro\".\n# 1 USD in EUR is 1 / (1 euro in US dollars).\nusd_per_eur = 1.0 / df[\"1 euro in US dollars\"]\nlog_returns = np.log(usd_per_eur / usd_per_eur.shift(1)).dropna()\n\ndaily_std = log_returns.std(ddof=1)\nannualized_vol = daily_std * math.sqrt(252) * 100\n\nlast_date = df[\"Date\"].max().strftime(\"%Y-%m-%d\")\nans = {\n    \"answer\": f\"The annualized volatility of the US dollar rate against the euro using daily log returns and 252 trading days is {annualized_vol:.2f}%.\",\n    \"value\": float(annualized_vol),\n    \"unit\": \"%\",\n    \"as_of\": last_date\n}\nprint(json.dumps(ans, allow_nan=False))",
+        "sources": [
+          {
+            "ticker": "UF2C3F64D1AC44F",
+            "kind": "custom",
+            "file": "upload_f2c3f64d1ac44f01a1468af13a86791c.parquet",
+            "format": "parquet",
+            "sha256": "768b8fa8e4167fe59a611b4afe8c90f2b4d3b8be6fc3b48976a8a9e6d8f84032",
+            "rows": 918,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "Product",
+                "dtype": "string",
+                "nullable": true
+              },
+              {
+                "name": "Units sold",
+                "dtype": "int64",
+                "nullable": true
+              },
+              {
+                "name": "Unit price",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "Unit cost",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "coffee-shop-sales.csv",
+            "upload_id": "f2c3f64d1ac44f01a1468af13a86791c",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.166060+00:00",
+            "description": "User-uploaded financial data: coffee-shop-sales.csv. Not verified Yahoo Finance data. Currency written in the file: Unit price in $, Unit cost in $.",
+            "date_column": "Date",
+            "date_start": "2026-07-01",
+            "date_end": "2026-11-30"
+          },
+          {
+            "ticker": "UE3876E2FEF0C4A",
+            "kind": "custom",
+            "file": "upload_e3876e2fef0c4aa7b9ac635da4e82ab3.parquet",
+            "format": "parquet",
+            "sha256": "7a2c77bc76388e577a5293725b07cd66e419557add6ef9dab9a4389f4a2f6ae4",
+            "rows": 256,
+            "columns": [
+              {
+                "name": "Date",
+                "dtype": "timestamp[ns, tz=UTC]",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in US dollars",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in British pounds",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Indian rupees",
+                "dtype": "double",
+                "nullable": true
+              },
+              {
+                "name": "1 euro in Japanese yen",
+                "dtype": "double",
+                "nullable": true
+              }
+            ],
+            "display_name": "exchange-rates.csv",
+            "upload_id": "e3876e2fef0c4aa7b9ac635da4e82ab3",
+            "source": "user_upload",
+            "fetched_at": "2026-12-25T13:24:53.153327+00:00",
+            "description": "User-uploaded financial data: exchange-rates.csv. Not verified Yahoo Finance data.",
+            "date_column": "Date",
+            "date_start": "2025-12-18",
+            "date_end": "2026-12-18"
+          }
+        ],
+        "reviews": []
+      }
+    },
+    {
+      "label": "Something it can't answer",
+      "question": "How much rent does the coffee shop pay each month?",
+      "code": "df = pd.read_parquet(DATA_DIR / \"upload_f2c3f64d1ac44f01a1468af13a86791c.parquet\", engine=\"pyarrow\")\n# Check columns: Date, Product, Units sold, Unit price, Unit cost\n# The question asks about rent for the coffee shop, but none of the columns represent rent expenses.\n# Therefore, the supplied data cannot answer the exact question.\n\nprint(json.dumps({\"cannot_answer\": \"The available coffee shop sales data contains only product sales, units sold, unit price, and unit cost, but does not contain any information about rent expenses.\"}, allow_nan=False))",
+      "declined": "The available coffee shop sales data contains only product sales, units sold, unit price, and unit cost, but does not contain any information about rent expenses."
+    }
+  ]
+}

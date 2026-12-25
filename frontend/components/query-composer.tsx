@@ -8,9 +8,9 @@ const starters = [
   { label: "Compare AAPL & MSFT", question: "Compare the annualized daily return volatility of AAPL and MSFT." },
 ];
 
-export function QueryComposer({ query, onChange, onSubmit, busy, disabled }: {
+export function QueryComposer({ query, onChange, onSubmit, busy, disabled, showStarters = true }: {
   query: string; onChange: (query: string) => void; onSubmit: () => void;
-  busy: boolean; disabled: boolean;
+  busy: boolean; disabled: boolean; showStarters?: boolean;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   function submit(event: FormEvent) {
@@ -42,12 +42,12 @@ export function QueryComposer({ query, onChange, onSubmit, busy, disabled }: {
       <span>Press Enter to ask · Shift + Enter for a new line</span>
       {query.length > 7500 && <span>{query.length.toLocaleString("en-US")} / 8,000</span>}
     </div>
-    <div className="starter-chips" aria-label="Example questions">
+    {showStarters && <div className="starter-chips" aria-label="Example questions">
       <span>Try asking</span>
       {starters.map((starter) => <button type="button" key={starter.label} disabled={disabled}
         onClick={() => { onChange(starter.question); input.current?.focus(); }}>
         {starter.label}<Icon name="arrowUp" size={13}/>
       </button>)}
-    </div>
+    </div>}
   </div>;
 }

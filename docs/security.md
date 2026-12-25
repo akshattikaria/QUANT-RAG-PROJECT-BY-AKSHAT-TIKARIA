@@ -12,6 +12,14 @@ There is one exception: if a program fails, its error message goes back to the w
 can fix the program, and that message can include a value from your file. Column names and
 file names are sent as they are, so rename any that are private.
 
+## The public browser demo
+
+The [demo](../demo/README.md) has no server to attack. Programs run inside the visitor's own
+browser, after the same safety check, and a program that takes longer than 30 seconds is
+stopped. A visitor's Gemini key stays in the page's memory and goes only to Google. The part
+of the page that runs programs is never given the key, and the browser blocks the page from
+sending data to any other site.
+
 ## Running generated code
 
 Every generated script passes Python AST validation before either backend can

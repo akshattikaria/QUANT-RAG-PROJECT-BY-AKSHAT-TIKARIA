@@ -57,6 +57,7 @@ jobs:
       - run: make frontend-install
       - run: make frontend-check
       - run: make frontend-build
+      - run: make demo
   api-container:
     runs-on: ubuntu-latest
     steps:

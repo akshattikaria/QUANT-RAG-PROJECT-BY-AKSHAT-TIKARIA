@@ -15,7 +15,9 @@ function download(result: AnalysisResult) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ResultPanel({ result }: { result: AnalysisResult }) {
+const CODE_NOTE = "This is the successful calculation returned by the service. Displayed as text; never run in your browser.";
+
+export function ResultPanel({ result, codeNote = CODE_NOTE }: { result: AnalysisResult; codeNote?: string }) {
   const [copyState, setCopyState] = useState("");
   const rows = numericRows(result.value);
 
@@ -37,7 +39,7 @@ export function ResultPanel({ result }: { result: AnalysisResult }) {
         <div className="code-toolbar"><span>Python calculation · {result.attempts} {result.attempts === 1 ? "attempt" : "attempts"}</span><button type="button" className="text-button" onClick={copyCode}><Icon name="copy" size={14}/>Copy code</button></div>
         <p className="copy-message" aria-live="polite">{copyState}</p>
         <pre className="code-block" tabIndex={0}><code>{result.code}</code></pre>
-        <p className="detail-note">This is the successful calculation returned by the service. Displayed as text; never run in your browser.</p>
+        <p className="detail-note">{codeNote}</p>
       </details>
       <ReviewPanel reviews={result.reviews}/>
       <details className="source-details"><summary><span><Icon name="database" size={16}/>Sources & details<span className="count-badge">{result.sources.length}</span></span><Icon name="chevron" size={16}/></summary>
