@@ -122,7 +122,7 @@ export function parseFailureReviews(value: unknown): ReviewRecord[] {
   return "reviews" in value ? parseReviews(value.reviews) : [];
 }
 
-/** Read the reviewed explanation for a declined question, or null for other failures. */
+/** Read the explanation for a declined question, or null for other failures. */
 export function parseDeclineReason(value: unknown): string | null {
   if (!object(value) || !object(value.error) || value.error.code !== "analysis_declined") return null;
   if (!text(value.error.message, 500)) throw new Error("Invalid decline reason");
@@ -141,9 +141,10 @@ export function parseAnalysisResult(value: unknown): AnalysisResult {
   let reviews: ReviewRecord[];
   try {
     reviews = parseReviews(value.reviews, value.attempts as number);
+    // The reviewer is optional: an empty list means no review ran, never an approval.
     const last = reviews.at(-1);
-    if (!last || last.attempt !== value.attempts || last.decision !== "approved" ||
-        reviews.some((review) => review.decision === "error")) throw new Error("Missing approval");
+    if (last && (last.attempt !== value.attempts || last.decision !== "approved" ||
+        reviews.some((review) => review.decision === "error"))) throw new Error("Missing approval");
   } catch {
     throw new Error("Invalid analysis response: missing or invalid reviewer approval");
   }

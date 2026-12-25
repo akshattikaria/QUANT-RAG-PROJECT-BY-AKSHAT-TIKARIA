@@ -71,8 +71,9 @@ test("review audits preserve ordered critiques and discard unknown fields", () =
   assert.deepEqual(parseFailureReviews({ error: { code: "unavailable" } }), []);
 });
 
-test("successful results require a final approval for the successful candidate", () => {
-  for (const reviews of [undefined, [], [revision], [approval, revision],
+test("results without a review are accepted, but a review must end in approval", () => {
+  assert.deepEqual(parseAnalysisResult({ ...fixture, reviews: [] }).reviews, []);
+  for (const reviews of [undefined, null, [revision], [approval, revision],
     [{ ...approval, attempt: 1 }], [{ ...approval, decision: "error" }],
     [{ ...approval, attempt: 1, decision: "error" }, approval],
   ]) {

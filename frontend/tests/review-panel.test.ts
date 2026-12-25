@@ -88,8 +88,7 @@ test("failed and unavailable reviews are not presented as approved", () => {
   assert.doesNotMatch(markup, />Approved</);
 });
 
-test("missing audit does not imply review approval", () => {
-  const markup = render([], true);
-  assert.match(markup, /No reviewer assessment is available/i);
-  assert.doesNotMatch(markup, />Approved</);
+test("nothing about a review is shown when the optional reviewer did not run", () => {
+  assert.equal(render([]), "");
+  assert.equal(render([], true), "");
 });

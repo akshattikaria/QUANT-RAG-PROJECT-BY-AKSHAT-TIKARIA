@@ -36,6 +36,14 @@ print(json.dumps({
     "as_of": frame["Date"].iloc[-1].strftime("%Y-%m-%d")
 }, allow_nan=False))
 """
+DEMO_REVIEW = json.dumps(
+    {
+        "approved": True,
+        "critique": "Scripted demo approval; no live quantitative review. "
+        "This demo deliberately exercises execution and repair.",
+        "findings": [],
+    }
+)
 
 
 def create_sandbox(settings: Settings) -> ExecutionBackend:
@@ -61,20 +69,9 @@ def run_demo(settings: Settings, *, repair: bool = False) -> dict[str, Any]:
         retriever,
         sandbox,
         max_attempts=max(settings.max_attempts, len(responses)),
-        reviewer=ReviewerAgent(
-            FakeListChatModel(
-                responses=[
-                    json.dumps(
-                        {
-                            "approved": True,
-                            "critique": "Scripted demo approval; no live quantitative review. "
-                            "This demo deliberately exercises execution and repair.",
-                            "findings": [],
-                        }
-                    )
-                ]
-            )
-        ),
+        reviewer=ReviewerAgent(FakeListChatModel(responses=[DEMO_REVIEW]))
+        if settings.use_reviewer
+        else None,
     ).answer(DEMO_QUERY)
     # This independent check is fixed trusted code, separate from the REPL worker.
     frame = pd.read_parquet(settings.data_dir / "AAPL_prices.parquet", engine="pyarrow")
@@ -86,7 +83,7 @@ def run_demo(settings: Settings, *, repair: bool = False) -> dict[str, Any]:
         raise RuntimeError("Demo did not exercise the expected number of attempts")
     payload = result.to_dict()
     payload["validation"] = {
-        "llm": "scripted writer and reviewer responses; no Gemini API call",
+        "llm": "scripted responses; no Gemini API call",
         "data": "local Yahoo Finance Parquet files checked against ingestion manifest",
         "independent_value": expected,
         "matched": True,
@@ -144,7 +141,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     retriever,
                     sandbox,
                     settings.max_attempts,
-                    reviewer=ReviewerAgent(create_reviewer_llm(settings)),
+                    reviewer=ReviewerAgent(create_reviewer_llm(settings))
+                    if settings.use_reviewer
+                    else None,
                 )
                 .answer(arguments.query)
                 .to_dict()

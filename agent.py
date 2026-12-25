@@ -14,7 +14,7 @@ import math
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -32,6 +32,7 @@ MAX_CODE_CHARS = 32_000
 MAX_OUTPUT_CHARS = 64_000
 MAX_CONTEXT_CHARS = 100_000
 MAX_DECLINE_CHARS = 500
+MAX_ANSWER_CHARS = 2_000
 
 SYSTEM_PROMPT = """You are a quantitative financial analyst writing Python programs.
 Return only a complete executable Python script, optionally in one python code
@@ -74,7 +75,8 @@ dates it can be lower than the price people saw. Unless the question names one:
   averages and other indicators. "If I had put $1,000 in, what would it be worth"
   is this kind, not a number of shares. Say that these use dividend-adjusted prices,
   which count dividends. Align dates across companies.
-When the question names a start, end, year or period, select those rows by Date. The
+When the question names a start, end, year or period, select those rows by Date, and
+give the first date you used in answer as YYYY-MM-DD, taken from the selected row. The
 first row of a file is where its data begins, not the first trading day of a year.
 Unless the question explicitly requests calendar days or unadjusted prices, a
 30-day moving average means the last 30 trading observations of 'Adj Close'.
@@ -140,7 +142,10 @@ when the most recent available price has an earlier date.
 If a previous program or its output failed, repair it using the exact reported
 error and supplied schemas. Each attempt has fresh state: always return the
 entire corrected script. Never suppress an exception to return a made-up number.
-An independent Reviewer Agent checks quantitative logic before every execution.
+"""
+
+# Added to the prompt only when the optional reviewer is turned on.
+REVIEWED_PROMPT = """An independent Reviewer Agent checks quantitative logic before every execution.
 If a reviewer critique rejects your program, correct every identified flaw using
 the question and schemas. Review rejection consumes an attempt without executing
 the rejected program. Never remove needed safeguards merely to silence a critique.
@@ -157,6 +162,23 @@ _DIRECTION = re.compile(
     r"(?P<percent>\s*(?:%|percent))?",
     re.IGNORECASE,
 )
+# A year, but not an amount of money such as $2000.
+_YEAR = re.compile(r"(?<![$€£₹.,\d])\b(?:19|20)\d{2}\b(?![.,]\d)")
+# "First trading day of 2026", "since March 2026" or "year to date".
+_START = r"(?:first\s+(?:\w+\s+){0,2}day|start|beginning)"
+_NAMED_START = re.compile(
+    rf"\b(?:{_START}|since)\b[^.?!]{{0,30}}?{_YEAR.pattern}"
+    rf"|\b{_START}\s+of\s+(?:the|this)\s+year\b|\byear[- ]to[- ]date\b|\bytd\b",
+    re.IGNORECASE,
+)
+# "If I had put $1,000 into Microsoft", unless the question chooses the price itself.
+_INVESTED = re.compile(
+    r"\b(?:put|invest(?:ed|ing)?)\b[^.?!\d]{0,20}\d(?!.*\b(?:clos(?:e|ing) price|dividends?)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_EARLIER = re.compile(r"\b(?:before|prior|previous|earlier)\b", re.IGNORECASE)
+_ISO_DATE = re.compile(r"\b\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b")
+_NOW = re.compile(r"\b(?:now|today|current|currently|live|at the moment)\b", re.IGNORECASE)
 _PERCENTAGE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:%|percent)", re.IGNORECASE)
 
 
@@ -178,7 +200,7 @@ class AgentError(RuntimeError):
 
 
 class AnalysisDeclined(AgentError):
-    """A reviewed program reported that the supplied data cannot answer the question."""
+    """A program reported that the supplied data cannot answer the question."""
 
     def __init__(self, reason: str, *, reviews: tuple[ReviewRecord, ...] = ()) -> None:
         """Keep the bounded explanation separate from internal failure text."""
@@ -299,7 +321,12 @@ def _parse_result(output: str) -> dict[str, Any]:
         raise ResultValidationError(
             "Print exactly one valid JSON object with finite numbers"
         ) from exc
-    if isinstance(parsed, dict) and set(parsed) == {"cannot_answer"}:
+    # Models sometimes add empty fields beside the reason. A number beside it is a contradiction.
+    if (
+        isinstance(parsed, dict)
+        and "cannot_answer" in parsed
+        and not _numeric_value(parsed.get("value"))
+    ):
         reason = parsed["cannot_answer"]
         reason = " ".join(reason.split()) if isinstance(reason, str) else ""
         if not reason or len(reason) > MAX_DECLINE_CHARS or not reason.isprintable():
@@ -310,16 +337,20 @@ def _parse_result(output: str) -> dict[str, Any]:
     required = {"answer", "value", "unit", "as_of"}
     if not isinstance(parsed, dict) or set(parsed) != required:
         raise ResultValidationError(
-            "Output must have exactly answer, value, unit, and as_of fields"
+            "Output must have exactly answer, value, unit, and as_of fields. If the data cannot "
+            'answer the question, print only {"cannot_answer": "reason"}'
         )
-    for field, limit in (("answer", 2_000), ("unit", 100), ("as_of", 10)):
+    for field, limit in (("answer", MAX_ANSWER_CHARS), ("unit", 100), ("as_of", 10)):
         value = parsed[field]
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise ResultValidationError(
                 f"{field} must be nonempty text of at most {limit} characters"
             )
     if not _numeric_value(parsed["value"]):
-        raise ResultValidationError("value must contain only finite numbers and cannot be empty")
+        raise ResultValidationError(
+            "value must contain only finite numbers and cannot be empty. If the data cannot "
+            'answer the question, print only {"cannot_answer": "reason"}'
+        )
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", parsed["as_of"]):
             raise ValueError("Non-ISO date")
@@ -390,6 +421,60 @@ def _validate_percent(answer: str, value: Any, unit: str) -> None:
         )
 
 
+def _validate_start(query: str, answer: str, as_of: str) -> None:
+    """Reject 2025-12-19 as "the first trading day of 2026", and undisclosed start dates."""
+    if not _NAMED_START.search(query) or _EARLIER.search(query):
+        return
+    year = min((int(found) for found in _YEAR.findall(query)), default=int(as_of[:4]))
+    # A change is measured from the previous close, which can fall just before the year starts.
+    earliest = (date(year, 1, 1) - timedelta(days=7)).isoformat()
+    stated = _ISO_DATE.findall(answer)
+    if early := [day for day in stated if day < earliest]:
+        raise ResultValidationError(
+            f"answer says {early[0]}, but the question starts in {year}. If the calculation starts "
+            f"on that date, use only rows whose Date is in {year} or later: a file's first row "
+            "is not the start of a year. If earlier rows only fill a rolling window, keep the "
+            "calculation and leave their dates out of answer."
+        )
+    if not any(day != as_of or day[5:7] == "01" for day in stated):
+        raise ResultValidationError(
+            f"The question starts in {year}, but answer does not say which date was used. Select "
+            "the start row by Date and give that row's date in answer as YYYY-MM-DD."
+        )
+
+
+def _validate_invested(query: str, code: str, sources: Sequence[dict[str, Any]]) -> None:
+    """Require dividends to be counted in what an earlier investment is worth later."""
+    reads_prices = any(
+        source.get("kind") == "prices" and source["file"] in code for source in sources
+    )
+    if reads_prices and _INVESTED.search(query) and "Adj Close" not in code:
+        raise ResultValidationError(
+            "The question asks what invested money became, so dividends count. Use 'Adj Close' "
+            "instead of 'Close' for both dates, and say in answer that it counts dividends."
+        )
+
+
+def _with_live_note(
+    query: str, answer: str, code: str, as_of: str, sources: Sequence[dict[str, Any]]
+) -> str:
+    """Say that prices are not live when a question about "now" was answered from daily prices."""
+    uses_latest_prices = any(
+        source.get("kind") == "prices"
+        and source.get("date_end") == as_of
+        and source["file"] in code
+        for source in sources
+    )
+    if (
+        not uses_latest_prices
+        or not _NOW.search(query)
+        or re.search(r"\blive\b|\breal[- ]time\b", answer, re.IGNORECASE)
+    ):
+        return answer
+    noted = f"{answer.rstrip()} Live prices are not available; daily prices end on {as_of}."
+    return noted if len(noted) <= MAX_ANSWER_CHARS else answer
+
+
 def _validate_source_date(as_of: str, sources: Sequence[dict[str, Any]]) -> None:
     """Reject dates outside every supplied source's coverage, without claiming usage proof."""
     observation_date = date.fromisoformat(as_of)
@@ -442,9 +527,12 @@ class QuantAgent:
         sandbox: ExecutionBackend,
         max_attempts: int = 3,
         *,
-        reviewer: ReviewerAgent,
+        reviewer: ReviewerAgent | None = None,
     ) -> None:
-        """Configure dependencies; one attempt means one generated program."""
+        """Configure dependencies; one attempt means one generated program.
+
+        Without a reviewer, programs go straight to the static policy and execution.
+        """
         if (
             not isinstance(max_attempts, int)
             or isinstance(max_attempts, bool)
@@ -457,12 +545,49 @@ class QuantAgent:
         self.max_attempts = max_attempts
         self.reviewer = reviewer
 
+    def _review(
+        self,
+        reviewer: ReviewerAgent,
+        query: str,
+        code: str,
+        context: list[dict[str, Any]],
+        attempt: int,
+        reviews: list[ReviewRecord],
+    ) -> ReviewRecord:
+        """Record one completed review, or stop the analysis when it cannot complete."""
+        try:
+            review = reviewer.review(query, code, context, attempt=attempt)
+            # Bind approval to this exact candidate even for an injected
+            # reviewer implementation. No prior approval can be reused.
+            if (
+                not isinstance(review, ReviewRecord)
+                or review.attempt != attempt
+                or review.code_sha256 != hashlib.sha256(code.encode("utf-8")).hexdigest()
+            ):
+                raise ValueError("Reviewer returned a mismatched candidate decision")
+        except Exception as exc:
+            if not isinstance(exc, ReviewerError):
+                LOGGER.error("Reviewer infrastructure failed (%s)", type(exc).__name__)
+            # Generate the failure record locally so a broken reviewer
+            # cannot attach an approval or the hash of a different code.
+            reviews.append(error_record(code, attempt))
+            raise AgentError(
+                "Quantitative review could not be completed; no execution was attempted "
+                "for this program.",
+                reviews=tuple(reviews),
+            ) from exc
+        reviews.append(review)
+        if review.decision == "error":
+            raise AgentError("Quantitative review could not be completed.", reviews=tuple(reviews))
+        return review
+
     def answer(self, query: str) -> AnalysisResult:
         """Return only a validated execution result, repairing bounded failures.
 
         Reviewer rejection, Python errors, and invalid output share one bounded
-        rewrite budget. Reviewer failures stop before execution. Each candidate
-        receives a fresh review, including rewrites after execution errors.
+        rewrite budget. When a reviewer is configured, its failures stop before
+        execution and each candidate receives a fresh review, including rewrites
+        after execution errors.
         """
         if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
             raise ValueError(f"query must be nonempty text of at most {MAX_QUERY_CHARS} characters")
@@ -502,7 +627,9 @@ class QuantAgent:
         if len(context) > MAX_CONTEXT_CHARS:
             raise AgentError("Retrieved context exceeds the allowed size")
         messages: list[BaseMessage] = [
-            SystemMessage(content=SYSTEM_PROMPT),
+            SystemMessage(
+                content=SYSTEM_PROMPT + (REVIEWED_PROMPT if self.reviewer is not None else "")
+            ),
             HumanMessage(
                 content=json.dumps(
                     {"question": query, "RETRIEVED_DATA_CONTEXT": json.loads(context)}
@@ -531,39 +658,12 @@ class QuantAgent:
             except ResultValidationError as exc:
                 last_error = str(exc)
             else:
-                try:
-                    review = self.reviewer.review(query, code, json.loads(context), attempt=attempt)
-                    # Bind approval to this exact candidate even for an injected
-                    # reviewer implementation. No prior approval can be reused.
-                    if (
-                        not isinstance(review, ReviewRecord)
-                        or review.attempt != attempt
-                        or review.code_sha256 != hashlib.sha256(code.encode("utf-8")).hexdigest()
-                    ):
-                        raise ValueError("Reviewer returned a mismatched candidate decision")
-                except ReviewerError as exc:
-                    # Generate the failure record locally so a broken reviewer
-                    # cannot attach an approval or the hash of a different code.
-                    reviews.append(error_record(code, attempt))
-                    raise AgentError(
-                        "Quantitative review could not be completed; no execution was attempted "
-                        "for this program.",
-                        reviews=tuple(reviews),
-                    ) from exc
-                except Exception as exc:
-                    LOGGER.error("Reviewer infrastructure failed (%s)", type(exc).__name__)
-                    reviews.append(error_record(code, attempt))
-                    raise AgentError(
-                        "Quantitative review could not be completed; no execution was attempted "
-                        "for this program.",
-                        reviews=tuple(reviews),
-                    ) from exc
-                reviews.append(review)
-                if review.decision == "error":
-                    raise AgentError(
-                        "Quantitative review could not be completed.", reviews=tuple(reviews)
-                    )
-                if review.decision == "revision_required":
+                review = (
+                    self._review(self.reviewer, query, code, json.loads(context), attempt, reviews)
+                    if self.reviewer is not None
+                    else None
+                )
+                if review is not None and review.decision == "revision_required":
                     LOGGER.info("Quantitative reviewer requested a rewrite (attempt %d)", attempt)
                     last_error = "Reviewer requested quantitative corrections"
                     if attempt < self.max_attempts:
@@ -604,6 +704,8 @@ class QuantAgent:
                         _validate_source_date(parsed["as_of"], sources)
                         _validate_direction(parsed["answer"], parsed["value"])
                         _validate_percent(parsed["answer"], parsed["value"], parsed["unit"])
+                        _validate_start(query, parsed["answer"], parsed["as_of"])
+                        _validate_invested(query, code, sources)
                     except DeclinedOutput as exc:
                         LOGGER.info("Analysis declined after %d attempt(s)", attempt)
                         raise AnalysisDeclined(exc.reason, reviews=tuple(reviews)) from exc
@@ -613,7 +715,9 @@ class QuantAgent:
                         LOGGER.info("Analysis succeeded after %d attempt(s)", attempt)
                         return AnalysisResult(
                             query=query,
-                            answer=parsed["answer"],
+                            answer=_with_live_note(
+                                query, parsed["answer"], code, parsed["as_of"], sources
+                            ),
                             value=parsed["value"],
                             unit=parsed["unit"],
                             as_of=parsed["as_of"],

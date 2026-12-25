@@ -259,7 +259,7 @@ def test_failed_analysis_retains_critique_without_exposing_private_diagnostics(
 @pytest.mark.parametrize(
     "change",
     [
-        {"reviews": []},
+        {"reviews": None},
         {"attempts": 3},
         {"code": "print('a different, unreviewed program')"},
         {"reviews": [{"attempt": 2, "code_sha256": "a" * 64}]},
@@ -272,6 +272,13 @@ def test_success_contract_rejects_missing_or_unbound_review(change: dict[str, An
     payload.update(change)
     with pytest.raises(ValueError):
         api.QueryResponse.model_validate({"request_id": "synthetic", **payload})
+
+
+def test_success_without_the_optional_reviewer_has_an_empty_review_list() -> None:
+    payload = fixture_result("TEST").to_dict()
+    payload.update(sources=list(payload["sources"]), reviews=[])
+    response = api.QueryResponse.model_validate({"request_id": "synthetic", **payload})
+    assert response.reviews == []
 
 
 def test_review_contract_rejects_false_approval_and_out_of_order_audit() -> None:
@@ -573,8 +580,9 @@ def test_service_requires_explicit_subprocess_permission(tmp_path: Path) -> None
     AgentService(APISettings(token=TOKEN, allow_subprocess=True))._check_execution(settings)
 
 
+@pytest.mark.parametrize("use_reviewer", [False, True])
 def test_real_http_agent_repairs_script_and_executes_typed_parquet(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_reviewer: bool
 ) -> None:
     """Exercise HTTP -> retrieval -> scripted LLM -> actual REPL, with synthetic rows."""
     data, index = tmp_path / "data", tmp_path / "index"
@@ -617,7 +625,16 @@ def test_real_http_agent_repairs_script_and_executes_typed_parquet(
         )
     )
     SchemaRetriever.build(data, index)
-    settings = Settings(data, index, "scripted-model", "unused", 2, 20, use_docker_sandbox=False)
+    settings = Settings(
+        data,
+        index,
+        "scripted-model",
+        "unused",
+        2,
+        20,
+        use_docker_sandbox=False,
+        use_reviewer=use_reviewer,
+    )
     monkeypatch.setattr(api.Settings, "load", lambda: settings)
     monkeypatch.setenv("GOOGLE_API_KEY", "synthetic-not-a-real-model-key")
     monkeypatch.setenv("API_TOKEN", TOKEN)
@@ -636,7 +653,13 @@ print(json.dumps({'answer': 'Synthetic fixture mean', 'value': float(frame['Clos
         ),
     )
     monkeypatch.setattr(
-        api, "create_reviewer_llm", lambda _: FakeListChatModel(responses=[reviewer_response()])
+        api,
+        "create_reviewer_llm",
+        lambda _: (
+            FakeListChatModel(responses=[reviewer_response()])
+            if use_reviewer
+            else pytest.fail("The reviewer is off, so its model must not be created")
+        ),
     )
     monkeypatch.setattr(api.shutil, "which", lambda _: pytest.fail("Docker must not be inspected"))
     app = create_app(
@@ -657,10 +680,8 @@ print(json.dumps({'answer': 'Synthetic fixture mean', 'value': float(frame['Clos
     assert result.json()["attempts"] == 2
     assert result.json()["code"] == script.strip()
     assert result.json()["sources"][0]["sha256"] == entry["sha256"]
-    assert [review["decision"] for review in result.json()["reviews"]] == [
-        "approved",
-        "approved",
-    ]
+    decisions = [review["decision"] for review in result.json()["reviews"]]
+    assert decisions == (["approved", "approved"] if use_reviewer else [])
 
 
 @pytest.mark.anyio
@@ -842,6 +863,7 @@ def test_real_custom_upload_builds_index_and_is_reviewed_before_execution(
         2,
         20,
         use_docker_sandbox=False,
+        use_reviewer=True,
     )
     monkeypatch.setattr(api.Settings, "load", lambda: settings)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)

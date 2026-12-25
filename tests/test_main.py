@@ -23,6 +23,7 @@ from uploads import UploadStore
 CONFIG_VARIABLES = (
     "GOOGLE_API_KEY",
     "USE_DOCKER_SANDBOX",
+    "USE_AI_REVIEWER",
     "GEMINI_MODEL",
     "GEMINI_REVIEWER_MODEL",
     "QUANT_RAG_SANDBOX_IMAGE",
@@ -303,6 +304,17 @@ def test_invalid_docker_flag_is_rejected(
         Settings.load(tmp_path)
 
 
+def test_reviewer_is_off_unless_explicitly_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert Settings.load(tmp_path).use_reviewer is False
+    monkeypatch.setenv("USE_AI_REVIEWER", "true")
+    assert Settings.load(tmp_path).use_reviewer is True
+    monkeypatch.setenv("USE_AI_REVIEWER", "maybe")
+    with pytest.raises(ValueError, match="USE_AI_REVIEWER"):
+        Settings.load(tmp_path)
+
+
 def test_module_flag_is_the_default_for_settings_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,15 +349,17 @@ def test_backend_factory_uses_only_selected_constructor(
     assert calls == [(settings.data_dir, settings.timeout_seconds)]
 
 
+@pytest.mark.parametrize("use_reviewer", [False, True])
 @pytest.mark.parametrize("command", ["ask", "demo"])
 def test_cli_analysis_paths_use_selected_backend(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     command: str,
+    use_reviewer: bool,
 ) -> None:
-    """Both arbitrary questions and the scripted demo honor the false configuration."""
-    settings = replace(Settings.load(tmp_path), use_docker_sandbox=False)
+    """Questions and the scripted demo honor the backend and reviewer settings."""
+    settings = replace(Settings.load(tmp_path), use_docker_sandbox=False, use_reviewer=use_reviewer)
     backend, model, retriever, reviewer_model = object(), object(), object(), object()
     selections: list[Settings] = []
     expected = 15.5
@@ -369,13 +383,13 @@ def test_cli_analysis_paths_use_selected_backend(
             selected_backend: object,
             max_attempts: int,
             *,
-            reviewer: ReviewerAgent,
+            reviewer: ReviewerAgent | None,
         ) -> None:
             assert selected_retriever is retriever
             assert selected_backend is backend
             assert max_attempts == settings.max_attempts
-            assert isinstance(reviewer, ReviewerAgent)
-            if command == "ask":
+            assert isinstance(reviewer, ReviewerAgent) is use_reviewer
+            if command == "ask" and reviewer is not None:
                 assert reviewer.llm is reviewer_model
 
         def answer(self, query: str) -> SimpleNamespace:

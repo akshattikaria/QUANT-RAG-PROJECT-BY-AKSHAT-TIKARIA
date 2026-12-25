@@ -38,8 +38,8 @@ numerical answer prominently below it. Generated Python stays collapsed under
 **View Code**; source details are also optional. Drag a financial CSV or Excel
 file onto the upload area, or use its file picker, to make your data searchable.
 The page shows upload and calculation errors instead of inventing answers.
-Expand **Reviewer Critique** to inspect the verdict and actionable findings for
-each candidate, including rejected versions that never reached the REPL.
+With the optional reviewer turned on, expand **Reviewer Critique** to inspect the verdict
+and findings for each candidate, including rejected versions that never reached the REPL.
 The frontend also needs `FRONTEND_USERNAME` and a strong `FRONTEND_PASSWORD` of at
 least 16 characters for production; its HTTP Basic authentication protects both
 the page and its API proxy. Unconfigured authentication is allowed only in local
@@ -83,8 +83,8 @@ the environment is unnecessary. For application-only installation, use
 `uv sync --locked --no-dev` and `uv run --locked --no-dev python main.py ...`.
 
 `demo` requires authentic downloaded Parquet files and the configured execution backend. Only the
-writer and reviewer responses are scripted. Reviewer approvals are explicitly
-labeled as demo protocol fixtures, not live quantitative judgments. `--repair` deliberately generates a nonexistent
+AI responses are scripted. If `USE_AI_REVIEWER` is on, the reviewer's approval is scripted
+too and labeled as such. `--repair` deliberately generates a nonexistent
 column, receives `KeyError`, then runs the corrected program. It independently
 checks the resulting 30-observation mean using `math.fsum`. Neither command
 needs an API key, contacts Gemini, or substitutes mock market data.
@@ -210,8 +210,9 @@ out-of-date lockfile. No requirements export is needed.
 Set `USE_DOCKER_SANDBOX` (`True` by default), `QUANT_RAG_MAX_ATTEMPTS` (1–10, default 3),
 `QUANT_RAG_TIMEOUT_SECONDS` (1–300, default 30), and
 `QUANT_RAG_SANDBOX_IMAGE` in `.env`. The model has a 60-second request timeout and
-two transport retries. The reviewer uses a separate client with the same limits;
-`GEMINI_REVIEWER_MODEL` optionally selects its model. A bounded repair loop cannot
+two transport retries. `USE_AI_REVIEWER` (`False` by default) adds a
+[second AI review](how-it-works.md#optional-review-before-execution) with a separate client
+and the same limits; `GEMINI_REVIEWER_MODEL` optionally selects its model. A bounded repair loop cannot
 fix unavailable infrastructure.
 
 Set `QUANT_RAG_DATA_DIR` and `QUANT_RAG_INDEX_DIR` to override `data/` and

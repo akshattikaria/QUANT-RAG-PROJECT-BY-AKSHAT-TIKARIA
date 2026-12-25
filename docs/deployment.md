@@ -16,8 +16,8 @@ and the REPL worker validates it again before execution. Only the approved
 in-memory quantitative subset and literal, retrieved Parquet input paths are
 accepted. Imports outside `pandas`, `numpy`, `math`, `statistics`, and `datetime`,
 dynamic execution/reflection, and file writers are rejected. Static rejections
-return diagnostic feedback to the writer; each rewrite must pass fresh reviewer
-approval and static validation. This is defense in depth, not an operating-system
+return diagnostic feedback to the writer; each rewrite must pass static validation again,
+and a fresh review if the optional reviewer is on. This is defense in depth, not an operating-system
 isolation boundary or a guarantee against library vulnerabilities.
 
 Cloud Run does **not** provide a Docker daemon for nested sandbox containers.
@@ -154,7 +154,8 @@ be unavailable until re-uploaded. `make clean` preserves `.workspace/`.
 | `GOOGLE_API_KEY` | Required for actual Gemini queries; provide through a secret manager |
 | `API_TOKEN` | Required for protected routes; random secret of at least 32 characters |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite`; choose a model available to your account |
-| `GEMINI_REVIEWER_MODEL` | Empty uses `GEMINI_MODEL`; reviewer always has a separate client and conversation |
+| `USE_AI_REVIEWER` | `False`; `True` adds a second AI review before each program runs, at about twice the time and cost |
+| `GEMINI_REVIEWER_MODEL` | Only used with the reviewer on. Empty uses `GEMINI_MODEL`; reviewer always has a separate client and conversation |
 | `USE_DOCKER_SANDBOX` | `True`; explicit `False` is required for the trusted Cloud Run setup |
 | `API_ALLOW_SUBPROCESS` | `false`; must also be `true` to permit subprocess use through HTTP |
 | `QUANT_RAG_DATA_DIR` | `data/`; relative paths resolve from the project root |
@@ -165,7 +166,7 @@ be unavailable until re-uploaded. `make clean` preserves `.workspace/`.
 | `API_QUERY_TIMEOUT_SECONDS` | `240`; accepted range is greater than zero through 600 |
 | `API_MAX_BODY_BYTES` | `32768` for ordinary requests; uploads use their separate 4 MiB file/envelope limits |
 | `API_CORS_ORIGINS` | Empty; optional comma-separated exact HTTP(S) origins, no wildcard |
-| `QUANT_RAG_MAX_ATTEMPTS` | `3`; total generated candidates, including reviewer rejections and runtime repairs |
+| `QUANT_RAG_MAX_ATTEMPTS` | `3`; total generated candidates, including repairs and any reviewer rejections |
 | `QUANT_RAG_TIMEOUT_SECONDS` | `30`; deadline for each sandbox execution attempt |
 | `PORT` | `8080` in the backend container; supplied automatically by Cloud Run |
 | `LOG_LEVEL` | `INFO` |
@@ -187,22 +188,24 @@ that a future Gemini network call will succeed. Interactive `/docs` and `/redoc`
 are disabled; `GET /openapi.json` requires the same bearer token as analysis.
 Responses carry `X-Request-ID` and `Cache-Control: no-store`.
 
-Every valid generated candidate requires an independent quantitative review before
-execution. This adds one model request per candidate and can increase latency and
-token usage. The existing HTTP deadline covers writing, review, and execution
+With `USE_AI_REVIEWER=True`, every valid generated candidate also needs an independent
+quantitative review before execution. This adds one model request per candidate, which
+increases latency and token usage. The existing HTTP deadline covers writing, review, and execution
 together; review never bypasses admission limits. Review transport failures and
 invalid verdicts fail closed. Both model clients use the backend's private
 `GOOGLE_API_KEY`; no additional frontend credential is needed.
 
 Successful query responses include `reviews`, and analysis failures include a
-top-level `reviews` array alongside the sanitized error envelope. The frontend
+top-level `reviews` array alongside the sanitized error envelope. The array is empty when
+the reviewer is off. When it is on, the frontend
 shows the bounded findings under **Reviewer Critique**, including rejected and
 failed reviews when no answer is available. Review records identify the candidate
 attempt and code SHA-256; they are returned with the response, not persisted as a
 separate audit database. Save result JSON to retain a successful audit. AI review
 does not replace human quantitative validation or execution isolation.
-Deploy the updated backend before the frontend: the frontend requires the new
-review audit and rejects successful responses without a matching final approval.
+If a response has reviews, the frontend rejects it unless the last one approves the
+returned code. Deploy this frontend before turning the reviewer off in the backend: older
+versions reject a result that has no review.
 
 ### Local backend container
 

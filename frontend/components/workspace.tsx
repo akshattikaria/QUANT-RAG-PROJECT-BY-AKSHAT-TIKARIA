@@ -127,7 +127,7 @@ export function Workspace() {
         <p>Ask a question. Get the calculation.<br className="mobile-only"/> Start with market data or a spreadsheet of your own.</p>
       </div>
       <QueryComposer query={query} onChange={setQuery} onSubmit={() => void analyze()} busy={busy} disabled={disabled}/>
-      {busy && <div className="progress-panel" role="status" aria-live="polite"><span className="button-spinner"/><div><strong>Calculating your answer…</strong><p>Writing, reviewing, and calculating from your data.</p></div><span className="elapsed">{elapsed}s</span></div>}
+      {busy && <div className="progress-panel" role="status" aria-live="polite"><span className="button-spinner"/><div><strong>Calculating your answer…</strong><p>Writing a program and running it on your data.</p></div><span className="elapsed">{elapsed}s</span></div>}
       {error && <div className="error-panel" role="alert"><Icon name="info" size={20}/><div><strong>We couldn’t find a reliable answer.</strong><p>{error}</p><button type="button" className="text-button" disabled={disabled} onClick={() => void analyze()}>Try again<Icon name="arrow" size={14}/></button></div></div>}
       {error && <ReviewPanel reviews={failureReviews} failed/>}
       <div ref={resultAnchor} className="result-anchor" aria-live="polite">{result && <ResultPanel key={result.request_id} result={result}/>}</div>

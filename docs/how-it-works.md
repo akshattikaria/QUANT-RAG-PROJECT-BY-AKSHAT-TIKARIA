@@ -6,9 +6,9 @@ The steps behind an answer, the data rules, and the HTTP API. See also
 Quant-RAG retrieves financial dataset **schemas**, asks Gemini to write a Pandas/NumPy
 calculation, executes it through LangChain's `PythonREPLTool` inside a disposable
 Docker container by default, and returns the calculated JSON value with its code and data
-provenance. A distinct **Reviewer Agent** checks each candidate for quantitative
-logic flaws before execution. Reviewer critiques, Python errors, and invalid
-output feed a bounded rewrite loop.
+provenance. Python errors and output that fails the [built-in checks](#built-in-checks)
+feed a bounded rewrite loop. An optional **Reviewer Agent**, off by default, can also check
+each candidate for quantitative logic flaws before execution.
 
 The application has two independently deployable services: a **FastAPI backend**
 in `api.py` and a **Next.js / React / Tailwind frontend** in `frontend/`. The CLI
@@ -26,10 +26,12 @@ flowchart LR
     API --> Agent[Quant-RAG agent]
     Agent --> Retrieval
     Agent --> Gemini[Gemini code generation]
-    Agent --> Review[Independent Reviewer Agent]
-    Review -->|Critique: rewrite| Agent
-    Review -->|Approved script| Execution[Configured execution backend]
-    Execution --> Result[Numeric result + Python + provenance]
+    Agent --> Execution[Configured execution backend]
+    Agent -.->|Only if turned on| Review[Reviewer Agent]
+    Review -.->|Critique or approval| Agent
+    Execution --> Checks[Built-in checks]
+    Checks -->|Error: rewrite| Agent
+    Checks --> Result[Numeric result + Python + provenance]
     Result --> API
 ```
 
@@ -92,7 +94,28 @@ with an appropriate HTTP status; readiness failures use their status/detail mode
 Analysis failures also include a top-level `reviews` array so the audit is
 available even when no numerical answer is produced.
 
-## Review before execution
+## Built-in checks
+
+These run on every result, need no AI call, and send a failing program back to be fixed:
+
+- The result has finite numbers, a unit, and a date the data covers.
+- Words such as "rose" and "fell" agree with the sign of the number.
+- A value labelled `%` is already multiplied by 100.
+- A question about the start of a year, such as "the first trading day of 2026", uses a
+  row from that year and says which date it used. The check reads the date the answer
+  gives, so it cannot catch a program that states a date it did not use.
+- "If I had put $1,000 into Microsoft" counts dividends, unless the question says otherwise.
+
+When a question asks about "now" and the answer comes from the latest daily prices, a note
+that live prices are not available is added. When the data cannot answer the question, the
+program gives a reason instead of a number, and that reason is what you see.
+
+## Optional review before execution
+
+Set `USE_AI_REVIEWER=True` to have a second AI check each program before it runs. It is off
+by default because it did not improve accuracy overall in [testing](../README.md#how-accurate-is-it)
+and nearly doubled the time and cost. The rest of this section applies when it is on; when
+it is off, `reviews` is an empty list.
 
 The writer and reviewer use separate Gemini clients and conversations. Every
 generated script is sent to the reviewer together with the question and the same
@@ -112,8 +135,7 @@ the total number of generated candidates,
 including review rejections; there is no unbounded reviewer retry loop. A reply
 in the wrong format is requested once more, and an approval that still lists a
 flaw counts as a rejection. An unavailable reviewer or a second malformed verdict
-stops the analysis without executing that candidate. There is no option to bypass
-review for live CLI or API queries.
+stops the analysis without executing that candidate.
 
 Each `reviews` entry contains `attempt`, `code_sha256`, `decision`, `critique`,
 and `findings`. Decisions are `approved`, `revision_required`, or `error`;
@@ -124,7 +146,7 @@ at static validation or runtime; approval alone does not mean execution succeede
 The frontend shows this history under **Reviewer Critique**, and saved result JSON
 includes it.
 
-By default the reviewer uses `GEMINI_MODEL` with its own role and context. Set
+The reviewer uses `GEMINI_MODEL` with its own role and context. Set
 `GEMINI_REVIEWER_MODEL` to use another available Gemini model with the same private
 `GOOGLE_API_KEY`. Each valid candidate adds a review request, increasing latency
 and token usage; existing HTTP deadlines and admission limits still apply.

@@ -16,7 +16,7 @@ USE_DOCKER_SANDBOX = True
 
 
 def _boolean_setting(value: str, name: str) -> bool:
-    """Parse explicit booleans without silently disabling Docker on a typo."""
+    """Parse explicit booleans so that a typo never silently changes a setting."""
     normalized = value.strip().lower()
     if normalized in {"true", "1", "yes", "on"}:
         return True
@@ -47,6 +47,7 @@ class Settings:
     cache_path: Path | None = None
     cache_ttl_seconds: int = 3600
     use_docker_sandbox: bool = USE_DOCKER_SANDBOX
+    use_reviewer: bool = False
     reviewer_model: str | None = None
     workspace_dir: Path | None = None
 
@@ -84,6 +85,7 @@ class Settings:
                 os.getenv("USE_DOCKER_SANDBOX", str(USE_DOCKER_SANDBOX)),
                 "USE_DOCKER_SANDBOX",
             ),
+            use_reviewer=_boolean_setting(os.getenv("USE_AI_REVIEWER", "False"), "USE_AI_REVIEWER"),
             reviewer_model=os.getenv("GEMINI_REVIEWER_MODEL", "").strip() or None,
             workspace_dir=_path_setting(root, "QUANT_RAG_WORKSPACE_DIR", ".workspace"),
         )
@@ -104,7 +106,7 @@ def create_llm(settings: Settings) -> ChatGoogleGenerativeAI:
 
 
 def create_reviewer_llm(settings: Settings) -> ChatGoogleGenerativeAI:
-    """Construct a distinct reviewer client using the same private API credential.
+    """Construct a distinct client for the optional reviewer, with the same API credential.
 
     The reviewer has its own role and conversation even when both agents use the
     same model name. Its optional model override never changes the writer client.

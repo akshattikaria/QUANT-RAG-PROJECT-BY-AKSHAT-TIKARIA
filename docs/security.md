@@ -4,8 +4,8 @@ What stops AI-written code from doing harm, and what these controls do not cover
 
 ## What the AI is sent
 
-The writer and reviewer run on Google Gemini. They receive your question and, for the
-matching datasets, the file name, column names and types, row count, date range, currency and
+The AI that writes the programs, and the optional reviewer, run on Google Gemini. They
+receive your question and, for the matching datasets, the file name, column names and types, row count, date range, currency and
 notes on how columns were read. They are not sent the table.
 
 There is one exception: if a program fails, its error message goes back to the writer so it
@@ -16,7 +16,7 @@ file names are sent as they are, so rename any that are private.
 
 Every generated script passes Python AST validation before either backend can
 start an execution process. The worker repeats this validation before compilation
-and execution. This gate is independent of the AI review, so a reviewer approval
+and execution. This gate is independent of the optional AI review, so a reviewer approval
 cannot authorize an operation outside the static policy.
 
 The accepted language is a conservative subset for in-memory quantitative work:

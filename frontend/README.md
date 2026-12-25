@@ -15,7 +15,7 @@ and hides generated Python under **View Code**. Files are limited to 4 MiB to fi
 Vercel's function payload limit. All people with the workspace credentials share
 the same uploaded datasets; this is a trusted workspace, not per-user storage.
 
-The expandable **Reviewer Critique** audit lists each candidate's approval,
+When the backend's optional reviewer is on, the expandable **Reviewer Critique** audit lists each candidate's approval,
 requested corrections, or review failure. Rejected code is rewritten before it
 can execute; the successful result and its downloaded JSON retain the history.
 Failed analyses can also show their review history. Findings are rendered as text.

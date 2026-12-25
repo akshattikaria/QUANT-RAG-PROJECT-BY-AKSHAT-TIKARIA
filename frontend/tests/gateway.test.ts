@@ -186,11 +186,19 @@ test("analysis failures retain only bounded reviewer critiques and sanitized err
   assert.equal(JSON.stringify(payload).includes("Do not disclose."), false);
 });
 
+test("a result without a review reaches the browser with an empty review list", async (t) => {
+  configure(t);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...analysis, reviews: [] }));
+  const response = await POST(browserRequest());
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).reviews, []);
+});
+
 test("malformed failure reviews and review-to-code mismatches cannot reach the browser", async (t) => {
   configure(t);
   const responses = [
     () => Response.json({ ...analysis, code: "print('unreviewed replacement')" }),
-    () => Response.json({ ...analysis, reviews: [] }),
+    () => Response.json({ ...analysis, reviews: undefined }),
     () => Response.json({ reviews: [{ ...analysis.reviews[0], critique: "x".repeat(2001) }] }, { status: 422 }),
     () => Response.json({ reviews: [{ ...analysis.reviews[0], decision: "revision_required" }] }, { status: 422 }),
     () => Response.json({ reviews: "approved" }, { status: 422 }),

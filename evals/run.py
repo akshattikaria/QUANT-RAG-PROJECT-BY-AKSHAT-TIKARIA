@@ -119,24 +119,6 @@ class RecordingReviewer(ReviewerAgent):
         return record
 
 
-class ApprovingReviewer(ReviewerAgent):
-    """The comparison arm: approve everything without calling a model."""
-
-    def __init__(self) -> None:
-        super().__init__(llm=None)  # type: ignore[arg-type]
-
-    def review(
-        self, query: str, code: str, context: list[dict[str, Any]], *, attempt: int
-    ) -> ReviewRecord:
-        return ReviewRecord(
-            attempt=attempt,
-            code_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest(),
-            decision="approved",
-            critique="Review skipped for the unreviewed evaluation arm.",
-            findings=(),
-        )
-
-
 def _grade(question: Question, reference: Reference, value: Any, unit: str) -> str:
     if question.answer is None:
         return "should_have_declined"
@@ -180,9 +162,7 @@ def run_question(
     pacer = pacer or Pacer()
     recording_writer = RecordingModel(writer, "writer", pacer)
     recording_reviewer = RecordingModel(reviewer_model, "reviewer", pacer)
-    reviewer: ReviewerAgent = (
-        RecordingReviewer(recording_reviewer) if arm == "reviewed" else ApprovingReviewer()
-    )
+    reviewer = RecordingReviewer(recording_reviewer) if arm == "reviewed" else None
     text = reference.fill(question.text)
     row: dict[str, Any] = {
         "id": question.id,
@@ -216,7 +196,7 @@ def run_question(
     row["seconds"] = round(time.monotonic() - started - (pacer.waited - waited), 3)
     row["calls"] = recording_writer.calls + recording_reviewer.calls
     row["cost"] = sum(cost(call["input"], call["output"]) for call in row["calls"])
-    if isinstance(reviewer, RecordingReviewer):
+    if reviewer is not None:
         row["review_failure"] = reviewer.failure
         row["reviews"] = [
             record.to_dict()

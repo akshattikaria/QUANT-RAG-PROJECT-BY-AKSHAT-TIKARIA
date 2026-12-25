@@ -22,25 +22,27 @@ check. If the data can't answer the question, the app says so instead of guessin
 flowchart LR
     Q[Your question] --> F[Find the right data]
     F --> W[AI writes a program]
-    W --> R[Second AI reviews it]
-    R -->|problem found| W
-    R --> S[Safety check]
+    W --> S[Safety check]
     S -->|blocked| W
     S --> X[Run it in a sandbox]
     X -->|error| W
-    X --> A[Answer, code and source]
+    X --> C[Check the result]
+    C -->|problem found| W
+    C --> A[Answer, code and source]
 ```
 
 - **Messy files are fine.** It reads `₹1,20,000`, `(300)`, `12%`, many date styles and
   title rows, and shows how it read each column. If a column is unclear, it says why.
 - **The AI doesn't get your table.** It is sent column names, types and date ranges.
   [What is sent](docs/security.md#what-the-ai-is-sent)
+- **Results are checked before you see them.** Built-in rules catch mistakes such as a wrong
+  start date, 0.24 shown as 0.24% instead of 24%, or a rise described as a fall.
 - **Generated code is contained.** Only approved operations can run, by default in a Docker
   container with no network access.
 
 ## How accurate is it?
 
-| Test | With AI reviewer | Without |
+| Test | With a second AI reviewing | Without |
 | --- | --- | --- |
 | 15 unseen questions, first try | 13/15 | 14/15 |
 | The same 15, after fixes | 14/15 | 15/15 |
@@ -48,14 +50,17 @@ flowchart LR
 | The same 50, after fixes | 50/50 | 50/50 |
 
 The unseen questions came from a user and a separate AI model, and their accepted answers
-were locked before the first run. **The reviewer has not improved accuracy so far**, and it
-roughly doubles the cost, from about $0.002 to $0.004 a question at paid rates.
+were locked before the first run.
 
-The "after fixes" scores are from the final retest on 25 December 2026, one run each. The
-fixes were guided by these same questions, so the first tries are the fairer guide to new
-ones. The one miss started an investment on the wrong date, and the reviewer approved it.
-Also, one of the seven project questions it should decline ended in an error message instead
-of a reason, which still counts as a pass. [How it is tested](evals/README.md)
+**The reviewing AI did not improve accuracy overall.** Across ten test runs it was ahead in
+one, level in four and behind in five, and it nearly doubled the time and cost (from about
+$0.002 to $0.004 a question at paid rates). It also approved the one wrong answer in the
+final comparison. So it is now off by default, and simple built-in checks cover the mistakes
+it missed in testing. With that setup, a rerun got all 65 right.
+
+The "after fixes" scores and the rerun are from 25 December 2026, one run each. The fixes
+were guided by these same questions, so the first tries are the fairer guide to new ones.
+[How it is tested](evals/README.md)
 
 ## Try it
 

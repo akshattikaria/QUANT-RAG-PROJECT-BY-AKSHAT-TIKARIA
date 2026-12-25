@@ -188,7 +188,7 @@ export async function forwardRequest(
     const value = await readBoundedJson(response, RESPONSE_LIMIT);
     try {
       const parsed = operation === "analyze" ? parseAnalysisResult(value) : operation === "uploads" ? parseUploadResult(value) : parseDatasets(value);
-      if ("reviews" in parsed && parsed.reviews.at(-1)?.code_sha256 !== createHash("sha256").update(parsed.code).digest("hex")) {
+      if ("reviews" in parsed && parsed.reviews.length > 0 && parsed.reviews.at(-1)?.code_sha256 !== createHash("sha256").update(parsed.code).digest("hex")) {
         return errorResponse("invalid_response", "The analysis service returned an inconsistent code review.", 502);
       }
       return Response.json(parsed, {

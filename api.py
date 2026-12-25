@@ -112,11 +112,16 @@ class QueryResponse(BaseModel):
     attempts: Annotated[int, Field(ge=1, le=10)]
     code: str
     sources: list[dict[str, Any]]
-    reviews: Annotated[list[ReviewResponse], Field(min_length=1, max_length=10)]
+    reviews: Annotated[list[ReviewResponse], Field(max_length=10)]
 
     @model_validator(mode="after")
     def reviewed_program(self) -> Self:
-        """Bind a successful result to approval of its final, exact source code."""
+        """Bind any review history to approval of the final, exact source code.
+
+        The reviewer is optional, so an empty list means that no review ran.
+        """
+        if not self.reviews:
+            return self
         attempts = [review.attempt for review in self.reviews]
         final = self.reviews[-1]
         if (
@@ -126,7 +131,7 @@ class QueryResponse(BaseModel):
             or any(review.decision == "error" for review in self.reviews)
             or final.code_sha256 != hashlib.sha256(self.code.encode("utf-8")).hexdigest()
         ):
-            raise ValueError("A successful result requires approval of its final program")
+            raise ValueError("A reviewed result requires approval of its final program")
         return self
 
 
@@ -339,7 +344,9 @@ class AgentService:
             retriever,
             create_sandbox(settings),
             settings.max_attempts,
-            reviewer=ReviewerAgent(create_reviewer_llm(settings)),
+            reviewer=ReviewerAgent(create_reviewer_llm(settings))
+            if settings.use_reviewer
+            else None,
         ).answer(query)
 
 

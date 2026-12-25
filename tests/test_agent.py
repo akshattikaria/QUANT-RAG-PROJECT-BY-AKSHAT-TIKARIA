@@ -24,7 +24,10 @@ from agent import (
     QuantAgent,
     ResultValidationError,
     _validate_direction,
+    _validate_invested,
     _validate_percent,
+    _validate_start,
+    _with_live_note,
 )
 from reviewer import REVIEWER_PROMPT, ReviewerAgent, ReviewRecord
 
@@ -673,6 +676,159 @@ def test_wrong_direction_is_sent_back_for_repair() -> None:
     assert result.answer == "Apple rose by 9.03."
     assert result.attempts == 2
     assert "signed change" in str(writer.calls[1][-1].content)
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_programs_run_without_review_unless_a_reviewer_is_configured(reviewed: bool) -> None:
+    writer = ScriptedModel(["print('program')"])
+    reviewer = approving_reviewer() if reviewed else None
+    result = QuantAgent(
+        writer,
+        StubRetriever(),
+        ScriptedSandbox([StubExecution(True, valid_output())]),
+        1,
+        reviewer=reviewer,
+    ).answer("AAPL")
+    assert [review.decision for review in result.reviews] == (["approved"] if reviewed else [])
+    assert ("Reviewer Agent" in str(writer.calls[0][0].content)) is reviewed
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"value": None},
+        {"answer": "No headcount column", "value": None, "unit": "none", "as_of": "2026-01-02"},
+        {"value": []},
+    ],
+)
+def test_a_decline_with_empty_extra_fields_still_gives_its_reason(extra: dict[str, Any]) -> None:
+    """A real run used all three attempts and showed an error instead of this reason."""
+    reason = "budget.csv has no headcount column."
+    sandbox = ScriptedSandbox([StubExecution(True, json.dumps({"cannot_answer": reason} | extra))])
+    with pytest.raises(AnalysisDeclined) as declined:
+        QuantAgent(ScriptedModel(["program"]), StubRetriever(), sandbox).answer("Headcount?")
+    assert declined.value.reason == reason
+
+
+@pytest.mark.parametrize("payload", [{"answer": "No data"}, {**json.loads(valid_output(None))}])
+def test_an_empty_answer_is_told_how_to_decline(payload: dict[str, Any]) -> None:
+    writer = ScriptedModel(["first", "second"])
+    sandbox = ScriptedSandbox(
+        [
+            StubExecution(True, json.dumps(payload)),
+            StubExecution(True, json.dumps({"cannot_answer": "No headcount column."})),
+        ]
+    )
+    with pytest.raises(AnalysisDeclined):
+        QuantAgent(writer, StubRetriever(), sandbox).answer("Headcount?")
+    assert "cannot_answer" in str(writer.calls[1][-1].content)
+
+
+@pytest.mark.parametrize(
+    ("query", "answer"),
+    [
+        # A real answer that the reviewer approved: the file starts on 2025-12-19.
+        ("$1,000 in on the first trading day of 2026?", "First trading day of 2026 (2025-12-19)"),
+        ("How is Apple doing year to date?", "Up 24% from 2025-12-19 to 2026-12-18"),
+        ("What changed since March 2026?", "Up from 2025-12-19"),
+        ("If I put $2000 in at the start of 2026?", "Bought on 2025-12-19"),
+        ("Growth since the beginning of 2026?", "It rose by 3%."),
+        ("Growth since the beginning of 2026?", "It rose by 3% as of 2026-12-18."),
+    ],
+)
+def test_a_start_before_the_named_year_or_not_stated_is_rejected(query: str, answer: str) -> None:
+    with pytest.raises(ResultValidationError, match="2026"):
+        _validate_start(query, answer, "2026-12-18")
+
+
+@pytest.mark.parametrize(
+    ("query", "answer", "as_of"),
+    [
+        ("$1,000 in on the first trading day of 2026?", "Bought on 2026-01-02", "2026-12-18"),
+        ("Close on the first trading day of 2026?", "450 on 2026-01-02", "2026-01-02"),
+        ("Growth since the start of 2026?", "From the 2025-12-31 close", "2026-12-18"),
+        ("Compare 2025 with the start of 2026", "2025-06-02 and 2026-01-02", "2026-12-18"),
+        ("The start of 2026 against the year before?", "2025-06-02", "2026-12-18"),
+        ("$5,000 in on the first available day?", "Bought on 2025-12-19", "2026-12-18"),
+        ("What is Apple's price?", "Closing price", "2026-12-18"),
+    ],
+)
+def test_the_start_check_accepts_correct_dates_and_other_questions(
+    query: str, answer: str, as_of: str
+) -> None:
+    _validate_start(query, answer, as_of)
+
+
+@pytest.mark.parametrize(
+    ("query", "column", "accepted"),
+    [
+        ("If I had put $1,000 into Microsoft in 2026, what is it worth?", "Close", False),
+        ("If I invested 5000 in Apple, what would I have now?", "Close", False),
+        ("If I had put $1,000 into Microsoft in 2026, what is it worth?", "Adj Close", True),
+        ("Put $1,000 into Apple at the closing price: worth now?", "Close", True),
+        ("I put $1,000 into Apple; ignoring dividends, what now?", "Close", True),
+        ("What are my 10 Apple shares worth?", "Close", True),
+    ],
+)
+def test_invested_money_counts_dividends(query: str, column: str, accepted: bool) -> None:
+    code = f"pd.read_parquet(DATA_DIR / 'AAPL_prices.parquet')['{column}']"
+    if accepted:
+        _validate_invested(query, code, [PRICE_SOURCE])
+    else:
+        with pytest.raises(ResultValidationError, match="dividends"):
+            _validate_invested(query, code, [PRICE_SOURCE])
+    _validate_invested(query, "upload_savings.parquet", [PRICE_SOURCE])
+
+
+PRICE_SOURCE = {"kind": "prices", "file": "AAPL_prices.parquet", "date_end": "2026-12-18"}
+
+
+def test_answers_about_now_say_that_prices_are_not_live() -> None:
+    answer = _with_live_note(
+        "What is Apple's price right now?",
+        "The closing price is 337.76.",
+        'pd.read_parquet(DATA_DIR / "AAPL_prices.parquet")',
+        "2026-12-18",
+        [PRICE_SOURCE],
+    )
+    assert answer == (
+        "The closing price is 337.76. Live prices are not available; "
+        "daily prices end on 2026-12-18."
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "answer", "code", "as_of"),
+    [
+        ("Apple's price on 2026-12-18?", "337.76", "AAPL_prices.parquet", "2026-12-18"),
+        ("Price now?", "Live prices are not available.", "AAPL_prices.parquet", "2026-12-18"),
+        ("Current market cap?", "4.9T", "AAPL_financials.parquet", "2026-12-18"),
+        ("Budget left today?", "300", "upload_budget.parquet", "2026-12-18"),
+        ("Price now?", "337.76", "AAPL_prices.parquet", "2026-11-05"),
+        ("Price now?", "x" * 1_990, "AAPL_prices.parquet", "2026-12-18"),
+    ],
+)
+def test_the_live_price_note_is_added_only_where_it_applies(
+    query: str, answer: str, code: str, as_of: str
+) -> None:
+    assert _with_live_note(query, answer, code, as_of, [PRICE_SOURCE]) == answer
+
+
+def test_the_agent_applies_the_start_check_and_the_live_price_note() -> None:
+    def output(day: str) -> StubExecution:
+        payload = json.loads(valid_output()) | {"answer": f"Bought on {day}."}
+        return StubExecution(True, json.dumps(payload))
+
+    writer = ScriptedModel(["wrong start", 'right start "AAPL_prices.parquet"'])
+    sandbox = ScriptedSandbox([output("2024-12-19"), output("2025-01-03")])
+    result = QuantAgent(writer, StubRetriever(), sandbox).answer(
+        "If I bought AAPL on the first trading day of 2025, what is it worth now?"
+    )
+    assert result.attempts == 2
+    assert "2024-12-19" in str(writer.calls[1][-1].content)
+    assert result.answer == (
+        "Bought on 2025-01-03. Live prices are not available; daily prices end on 2026-01-02."
+    )
 
 
 @pytest.mark.parametrize("prompt", [SYSTEM_PROMPT, REVIEWER_PROMPT])
