@@ -115,4 +115,5 @@ Tailwind web app.
 
 ## License
 
-[MIT](LICENSE)
+[All rights reserved](LICENSE). You are welcome to read the code and try the demo. Please ask
+before copying, reusing or selling any of it.
